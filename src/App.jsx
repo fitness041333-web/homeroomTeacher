@@ -35,6 +35,7 @@ try {
 
 const ENV_APP_ID = typeof __app_id !== 'undefined' && __app_id ? __app_id : 'homeroom-affairs-db';
 const DEFAULT_ADMIN_PASSWORD = '8888';
+const DEFAULT_COUNSELING_PASSWORD = '0000';
 
 const getMetaRef = (source) => {
   if (source.mode === 'root') return doc(db, 'globalSettings', 'meta');
@@ -2032,6 +2033,12 @@ export default function App() {
   const [loginError, setLoginError] = useState('');
   const [showChangeCredsModal, setShowChangeCredsModal] = useState(false);
   const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [counselingPassword, setCounselingPassword] = useState('');
+  const [isCounselingUnlocked, setIsCounselingUnlocked] = useState(false);
+  const [counselUnlockInput, setCounselUnlockInput] = useState('');
+  const [counselUnlockError, setCounselUnlockError] = useState('');
+  const [showChangeCounselPwdModal, setShowChangeCounselPwdModal] = useState(false);
+  const [newCounselPwdInput, setNewCounselPwdInput] = useState('');
 
   const [classes, setClasses] = useState(DEFAULT_CLASSES);
   const [deletedClasses, setDeletedClasses] = useState([]);
@@ -2209,6 +2216,9 @@ export default function App() {
         if (globalPwd !== undefined && globalPwd !== null && String(globalPwd).trim() !== '') {
           setAdminPassword(String(globalPwd));
         }
+        if (data.counselingPassword !== undefined && data.counselingPassword !== null && String(data.counselingPassword).trim() !== '') {
+          setCounselingPassword(String(data.counselingPassword));
+        }
         const mergedClassPwds = {};
         [data.passwords, data.classPasswords, data.passcodes, data.pins].forEach(obj => {
           if (obj && typeof obj === 'object') {
@@ -2235,6 +2245,7 @@ export default function App() {
 
   useEffect(() => {
     setCustomPrintTitle(`臺北市立中山國中 ${currentClass}`);
+    setIsCounselingUnlocked(false);
     if (!db || isScanningDb) return;
     isClassDataReadyRef.current = false;
 
@@ -2257,6 +2268,9 @@ export default function App() {
         const docPwd = d.password ?? d.passcode ?? d.pin ?? d.loginPassword;
         if (docPwd !== undefined && docPwd !== null && String(docPwd).trim() !== '') {
           setClassPasswords(prev => ({ ...prev, [currentClass]: String(docPwd) }));
+        }
+        if (d.counselingPassword !== undefined && d.counselingPassword !== null && String(d.counselingPassword).trim() !== '') {
+          setCounselingPassword(String(d.counselingPassword));
         }
 
         const rawStu = ensureArray(d.students).length > 0 ? ensureArray(d.students) : ensureArray(d.mockStudents);
@@ -2436,6 +2450,7 @@ export default function App() {
 
   const handleLogoutAdmin = () => {
     setIsAdmin(false);
+    setIsCounselingUnlocked(false);
     setActiveTab('attendance');
     showToast('🔒 已鎖定回早自習快速點名模式');
   };
@@ -2452,6 +2467,33 @@ export default function App() {
     setNewPasswordInput('');
     setShowChangeCredsModal(false);
     showToast(`✅ 已更新【${currentClass}】導師密碼`);
+  };
+
+  const handleUnlockCounseling = (e) => {
+    e.preventDefault();
+    const expected = counselingPassword || DEFAULT_COUNSELING_PASSWORD;
+    if (counselUnlockInput.trim() === String(expected)) {
+      setIsCounselingUnlocked(true);
+      setCounselUnlockInput('');
+      setCounselUnlockError('');
+      showToast('🔓 已解鎖學生輔導紀錄');
+    } else {
+      setCounselUnlockError('輔導紀錄二級密碼錯誤，請重新輸入');
+    }
+  };
+
+  const handleSaveNewCounselPwd = (e) => {
+    e.preventDefault();
+    const pwd = newCounselPwdInput.trim();
+    if (!pwd) return;
+    setCounselingPassword(pwd);
+    if (db) {
+      setDoc(getMetaRef(activeDbSource), { counselingPassword: pwd }, { merge: true }).catch(() => {});
+      setDoc(getClassDocRef(activeDbSource, currentClass), { counselingPassword: pwd }, { merge: true }).catch(() => {});
+    }
+    setNewCounselPwdInput('');
+    setShowChangeCounselPwdModal(false);
+    showToast('✅ 已更新輔導紀錄專屬二級密碼並同步雲端');
   };
 
   const verifyCurrentPassword = (pwd) => {
@@ -3245,7 +3287,10 @@ export default function App() {
               return (
                 <button
                   key={tab.id}
-                  onClick={() => setActiveTab(tab.id)}
+                  onClick={() => {
+                    if (tab.id !== 'counseling') setIsCounselingUnlocked(false);
+                    setActiveTab(tab.id);
+                  }}
                   className={`px-3 py-2 rounded-xl font-bold text-sm flex items-center gap-1.5 whitespace-nowrap transition ${
                     activeTab === tab.id ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-600 hover:bg-slate-100 hover:text-indigo-600'
                   }`}
@@ -3717,7 +3762,48 @@ export default function App() {
         )}
 
         {/* ================= 5. 輔導紀錄 ================= */}
-        {activeTab === 'counseling' && (
+        {activeTab === 'counseling' && !isCounselingUnlocked && (
+          <div className="min-h-[62vh] flex items-center justify-center p-4">
+            <form onSubmit={handleUnlockCounseling} className="bg-white rounded-3xl p-7 max-w-sm w-full shadow-lg border-2 border-[#C09D9B] space-y-4 text-center">
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-[#F5ECEC] text-[#976666] flex items-center justify-center shadow-sm">
+                <Shield className="w-7 h-7" />
+              </div>
+              <div className="space-y-1">
+                <h2 className="text-lg font-black text-slate-800">🔒 學生輔導紀錄二級保護</h2>
+                <p className="text-xs font-bold text-slate-500">
+                  此區包含學生個別輔導與 B表隱私資料，請輸入第二層專屬密碼才能檢視。
+                </p>
+                {!counselingPassword && (
+                  <p className="text-[11px] font-black text-[#835555] bg-[#F5ECEC] py-1 px-2.5 rounded-lg inline-block mt-1">
+                    初次使用預設二級密碼：0000（進入後可修改）
+                  </p>
+                )}
+              </div>
+              <div className="space-y-2 text-left">
+                <input
+                  type="password"
+                  autoFocus
+                  required
+                  value={counselUnlockInput}
+                  onChange={e => setCounselUnlockInput(e.target.value)}
+                  placeholder="請輸入輔導紀錄二級密碼"
+                  className="w-full border-2 border-slate-200 rounded-xl p-3 text-center text-base font-black tracking-widest outline-none focus:border-[#976666]"
+                />
+                {counselUnlockError && (
+                  <p className="text-xs font-bold text-rose-600 bg-rose-50 p-2 rounded-xl text-center">{counselUnlockError}</p>
+                )}
+              </div>
+              <button
+                type="submit"
+                className="w-full py-2.5 rounded-xl bg-[#976666] hover:bg-[#7F5252] text-white font-black text-sm shadow-md transition"
+              >
+                驗證並開啟輔導紀錄
+              </button>
+            </form>
+          </div>
+        )}
+
+        {activeTab === 'counseling' && isCounselingUnlocked && (
           <div className="flex flex-col lg:flex-row gap-6">
             <div className="w-full lg:w-72 bg-white rounded-3xl shadow-sm border border-slate-200/80 p-4 flex flex-col gap-3 shrink-0">
               <div className="flex items-center justify-between">
@@ -3782,6 +3868,12 @@ export default function App() {
                   <p className="text-xs font-bold text-slate-400">支援日常／正式 B表分類、關聯學生同步與未歸類快速歸位</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
+                  <button onClick={() => { setNewCounselPwdInput(''); setShowChangeCounselPwdModal(true); }} className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-black text-xs flex items-center gap-1">
+                    <KeyRound className="w-3.5 h-3.5" /> 修改二級密碼
+                  </button>
+                  <button onClick={() => { setIsCounselingUnlocked(false); showToast('🔒 已上鎖輔導紀錄'); }} className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-black text-xs flex items-center gap-1">
+                    <Lock className="w-3.5 h-3.5" /> 立即上鎖
+                  </button>
                   <button onClick={() => handleExportCounselCSV(false)} className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-black text-xs flex items-center gap-1">
                     <Download className="w-3.5 h-3.5" /> 匯出全紀錄
                   </button>
@@ -3913,6 +4005,33 @@ export default function App() {
                 })()}
               </div>
             </div>
+
+            {showChangeCounselPwdModal && (
+              <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+                <form onSubmit={handleSaveNewCounselPwd} className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-base font-black text-slate-800 flex items-center gap-1.5">
+                      <KeyRound className="w-4 h-4 text-[#976666]" /> 設定輔導紀錄二級密碼
+                    </h3>
+                    <button type="button" onClick={() => setShowChangeCounselPwdModal(false)} className="p-1 text-slate-400 hover:text-slate-600"><X className="w-5 h-5" /></button>
+                  </div>
+                  <p className="text-xs font-bold text-slate-500">此密碼獨立於班級後台登入密碼，每次點進「輔導紀錄」皆需輸入此密碼解鎖。</p>
+                  <input
+                    type="password"
+                    autoFocus
+                    required
+                    value={newCounselPwdInput}
+                    onChange={e => setNewCounselPwdInput(e.target.value)}
+                    placeholder="請輸入新的輔導紀錄二級密碼"
+                    className="w-full border-2 border-slate-200 rounded-xl p-2.5 font-bold outline-none focus:border-[#976666]"
+                  />
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button type="button" onClick={() => setShowChangeCounselPwdModal(false)} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-600 font-bold text-sm">取消</button>
+                    <button type="submit" className="px-5 py-2 rounded-xl bg-[#976666] hover:bg-[#7F5252] text-white font-black text-sm">儲存密碼</button>
+                  </div>
+                </form>
+              </div>
+            )}
           </div>
         )}
 
