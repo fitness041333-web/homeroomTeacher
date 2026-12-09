@@ -56,6 +56,7 @@ const getClassDocRef = (source, className) => {
 // ============================================================================
 const DEFAULT_CLASSES = ['803班', '703班'];
 const DEFAULT_LAYOUT = { gridRows: 6, gridCols: 6, blockedSeats: [] };
+const WEEKDAY_LABELS = ['一', '二', '三', '四', '五'];
 
 const DEFAULT_ROLES = [
   { id: 'c1', type: '幹部', name: '班長', assignees: [] },
@@ -336,8 +337,10 @@ function AttendanceBoard({
     return map;
   }, [students]);
 
+  const weekDates = useMemo(() => getWeekDates(selectedDate), [selectedDate]);
+  const weekdaysMonToFri = useMemo(() => weekDates.slice(0, 5), [weekDates]);
+
   const weeklyLateMap = useMemo(() => {
-    const weekDates = getWeekDates(selectedDate);
     const counts = {};
     weekDates.forEach(d => {
       const dayRec = records[d]?.students || {};
@@ -346,7 +349,7 @@ function AttendanceBoard({
       });
     });
     return counts;
-  }, [records, selectedDate]);
+  }, [records, weekDates]);
 
   const getStat = (stuKey) => ({
     accumulatedLate: 0,
@@ -759,7 +762,7 @@ function AttendanceBoard({
       <div
         key={keyId}
         onClick={() => handleSeatClick(student)}
-        className={`relative p-2.5 rounded-2xl border-2 transition-all duration-150 select-none flex flex-col justify-between min-h-[116px] cursor-pointer active:scale-95 ${cardBg}`}
+        className={`relative p-2.5 rounded-2xl border-2 transition-all duration-150 select-none flex flex-col justify-between min-h-[132px] cursor-pointer active:scale-95 ${cardBg}`}
       >
         {pop && (
           <div className={`pointer-events-none absolute -top-3 left-1/2 -translate-x-1/2 z-20 px-2.5 py-0.5 rounded-full text-[11px] font-black shadow-lg whitespace-nowrap animate-bounce ${popColor}`}>
@@ -829,7 +832,54 @@ function AttendanceBoard({
           </div>
         </div>
 
-        <div className="mt-2 pt-1.5 border-t border-black/10 space-y-1">
+        {/* 週一到週五到校狀況燈號 */}
+        <div className="mt-2 pt-1.5 border-t border-black/10 space-y-1.5">
+          <div className="grid grid-cols-5 gap-1">
+            {weekdaysMonToFri.map((d, idx) => {
+              const dayObj = records[d];
+              const stuInfo = dayObj?.students?.[key];
+              const hasDayActivity = Boolean(
+                dayObj && (dayObj.settled || Object.keys(dayObj.students || {}).length > 0 || d === selectedDate)
+              );
+              let dayStatus = 'none';
+              if (stuInfo?.status === 'late') dayStatus = 'late';
+              else if (stuInfo?.status === 'leave') dayStatus = 'leave';
+              else if (hasDayActivity) dayStatus = 'ontime';
+
+              const pillStyle =
+                dayStatus === 'late'
+                  ? 'bg-[#976666] text-white'
+                  : dayStatus === 'leave'
+                  ? 'bg-[#8A8A96] text-white'
+                  : dayStatus === 'ontime'
+                  ? 'bg-[#738A75] text-white'
+                  : 'bg-white/65 text-[#8D969E] border border-black/10';
+
+              const isCurrentSelected = d === selectedDate;
+              const shortDate = d.slice(5).replace('-', '/');
+              const statusDesc =
+                dayStatus === 'late'
+                  ? `遲到${stuInfo?.time ? ` (${stuInfo.time})` : ''}`
+                  : dayStatus === 'leave'
+                  ? '請假'
+                  : dayStatus === 'ontime'
+                  ? '準時'
+                  : '尚未點名';
+
+              return (
+                <span
+                  key={d}
+                  title={`週${WEEKDAY_LABELS[idx]} (${shortDate})：${statusDesc}`}
+                  className={`text-center py-0.5 rounded-md text-[10px] font-black leading-tight ${pillStyle} ${
+                    isCurrentSelected ? 'ring-1 ring-offset-1 ring-[#3F454A]/50' : ''
+                  }`}
+                >
+                  {WEEKDAY_LABELS[idx]}
+                </span>
+              );
+            })}
+          </div>
+
           <div className="flex items-center justify-between text-[11px] font-bold text-[#555F67]">
             <span>本週:{weekLate}</span>
             <span className={st.accumulatedLate > 0 ? 'text-[#976666] font-black' : 'text-[#7A848D]'}>累積:{st.accumulatedLate}/2</span>
@@ -886,10 +936,16 @@ function AttendanceBoard({
             <div className="text-5xl sm:text-6xl font-black tracking-wider font-mono drop-shadow-sm">
               {timeHMS}
             </div>
-            <div className="text-xs font-bold text-white/90 mt-1 flex flex-wrap items-center gap-2.5">
+            <div className="text-xs font-bold text-white/90 mt-1 flex flex-wrap items-center gap-2">
               <span>✨ 集滿 ⭐⭐⭐ 消 1 次遲到或存 🛡️ 盾牌</span>
               <span className="bg-[#5C7488] px-2 py-0.5 rounded-full">男生</span>
               <span className="bg-[#A87271] px-2 py-0.5 rounded-full">女生</span>
+              <span className="inline-flex items-center gap-1 bg-black/15 px-2 py-0.5 rounded-full">
+                <span>週一~五：</span>
+                <span className="px-1.5 rounded bg-[#738A75]">準時</span>
+                <span className="px-1.5 rounded bg-[#976666]">遲到</span>
+                <span className="px-1.5 rounded bg-[#8A8A96]">請假</span>
+              </span>
             </div>
           </div>
         </div>
@@ -1205,14 +1261,14 @@ function AttendanceBoard({
           {displaySeats.map(slot => {
             if (slot.isBlocked) {
               return (
-                <div key={`b-${slot.idx}`} className="rounded-2xl border-2 border-dashed border-slate-200 bg-slate-100/60 flex items-center justify-center text-xs text-slate-400 font-bold min-h-[116px]">
+                <div key={`b-${slot.idx}`} className="rounded-2xl border-2 border-dashed border-slate-200 bg-slate-100/60 flex items-center justify-center text-xs text-slate-400 font-bold min-h-[132px]">
                   走道
                 </div>
               );
             }
             if (!slot.student) {
               return (
-                <div key={`e-${slot.idx}`} className="rounded-2xl border-2 border-dashed border-slate-200 bg-white/60 flex items-center justify-center text-xs text-slate-300 font-bold min-h-[116px]">
+                <div key={`e-${slot.idx}`} className="rounded-2xl border-2 border-dashed border-slate-200 bg-white/60 flex items-center justify-center text-xs text-slate-300 font-bold min-h-[132px]">
                   空位
                 </div>
               );
