@@ -2484,8 +2484,18 @@ export default function App() {
   };
 
   return (
-    <div className="morandi-theme min-h-screen bg-[#F4F1EC] text-[#3F454A] pb-16">
+    <div className="morandi-theme min-h-screen w-full bg-[#F4F1EC] text-[#3F454A] pb-16">
       <style>{`
+        /* 強制滿版顯示（覆蓋 Vite / Vercel 預設 #root 寬度與置中限制） */
+        html, body, #root {
+          width: 100% !important;
+          max-width: none !important;
+          margin: 0 !important;
+          padding: 0 !important;
+          text-align: left !important;
+          display: block !important;
+        }
+
         /* 莫蘭迪柔霧色票全站主題 (#999EA2 #93939B #CCD2CC #DBD2C9 #976666 #C09D9B #BEBEBE #7A848D #A9B7AA #DBD4C6) */
         .morandi-theme .bg-white { background-color: #FAF9F6; }
         .morandi-theme .bg-slate-50 { background-color: #F2EFEA; }
@@ -2823,8 +2833,8 @@ export default function App() {
       )}
 
       {/* 頂部導覽列 */}
-      <header className="bg-[#FAF8F5]/95 backdrop-blur border-b border-[#DBD2C9] sticky top-0 z-40 no-print shadow-sm">
-        <div className="max-w-[1440px] mx-auto px-4 h-16 flex items-center justify-between gap-3">
+      <header className="bg-[#FAF8F5]/95 backdrop-blur border-b border-[#DBD2C9] sticky top-0 z-40 no-print shadow-sm w-full">
+        <div className="w-full px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 shrink-0">
             <div className="w-9 h-9 bg-gradient-to-br from-[#7A848D] to-[#93939B] rounded-xl flex items-center justify-center shadow-sm">
               <Briefcase className="w-5 h-5 text-white" />
@@ -2910,7 +2920,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="max-w-[1440px] mx-auto px-4 py-6">
+      <main className="w-full px-4 sm:px-6 py-5">
         {/* ================= 1. 早自習點名 ================= */}
         {activeTab === 'attendance' && (
           <AttendanceBoard
@@ -3042,7 +3052,7 @@ export default function App() {
 
                 <div className="flex flex-col items-center overflow-x-auto pb-2">
                   <div className="bg-slate-800 text-white px-12 py-1.5 rounded-b-2xl font-black tracking-[0.4em] text-sm mb-5 border-t-4 border-sky-400">黑板 / 講台</div>
-                  <div className="grid gap-2.5 w-full max-w-4xl min-w-[540px]" style={{ gridTemplateColumns: `repeat(${layout.gridCols}, minmax(0, 1fr))` }}>
+                  <div className="grid gap-2.5 w-full min-w-[540px]" style={{ gridTemplateColumns: `repeat(${layout.gridCols}, minmax(0, 1fr))` }}>
                     {Array.from({ length: layout.gridRows * layout.gridCols }).map((_, idx) => {
                       const num = seats[idx];
                       const stu = num !== null ? students.find(s => Number(s.number) === Number(num)) : null;
