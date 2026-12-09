@@ -7,7 +7,7 @@ import {
   Check, X, AlertTriangle, Download, Save, Lock, Unlock, RefreshCw,
   Upload, ArrowUpDown, BookX, Sparkles, Shield, Calendar,
   RotateCcw, UserPlus, KeyRound, Database, Pin, BarChart3, Settings, CheckSquare,
-  Bell, MessageSquare
+  Bell, MessageSquare, Copy
 } from 'lucide-react';
 
 // ============================================================================
@@ -36,6 +36,20 @@ try {
 const ENV_APP_ID = typeof __app_id !== 'undefined' && __app_id ? __app_id : 'homeroom-affairs-db';
 const DEFAULT_ADMIN_PASSWORD = '8888';
 const DEFAULT_COUNSELING_PASSWORD = '0000';
+const LAST_CLASS_STORAGE_KEY = 'homeroom_last_selected_class';
+
+const getInitialPreferredClass = () => {
+  try {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const urlClass = params.get('class');
+      if (urlClass && urlClass.trim()) return urlClass.trim();
+      const saved = window.localStorage.getItem(LAST_CLASS_STORAGE_KEY);
+      if (saved && saved.trim()) return saved.trim();
+    }
+  } catch (_) {}
+  return '';
+};
 
 const getMetaRef = (source) => {
   if (source.mode === 'root') return doc(db, 'globalSettings', 'meta');
@@ -2040,10 +2054,15 @@ export default function App() {
   const [showChangeCounselPwdModal, setShowChangeCounselPwdModal] = useState(false);
   const [newCounselPwdInput, setNewCounselPwdInput] = useState('');
 
-  const [classes, setClasses] = useState(DEFAULT_CLASSES);
+  const initialPrefClass = useMemo(() => getInitialPreferredClass(), []);
+  const [classes, setClasses] = useState(() =>
+    initialPrefClass && !DEFAULT_CLASSES.includes(initialPrefClass)
+      ? [initialPrefClass, ...DEFAULT_CLASSES]
+      : DEFAULT_CLASSES
+  );
   const [deletedClasses, setDeletedClasses] = useState([]);
   const [showClassManagerModal, setShowClassManagerModal] = useState(false);
-  const [currentClass, setCurrentClass] = useState('803班');
+  const [currentClass, setCurrentClass] = useState(() => initialPrefClass || '803班');
   const [activeTab, setActiveTab] = useState('attendance');
 
   const isClassDataReadyRef = useRef(false);
@@ -2099,6 +2118,40 @@ export default function App() {
   const openConfirm = (msg, onConfirm) => setConfirmModal({ isOpen: true, msg, onConfirm });
   const openPrompt = (title, defaultVal, onConfirm, placeholder = '') =>
     setPromptModal({ isOpen: true, title, value: defaultVal || '', placeholder, onConfirm });
+
+  // 同步目前班級至瀏覽器本機記憶與網址參數 (?class=...)
+  useEffect(() => {
+    if (!currentClass) return;
+    try {
+      window.localStorage.setItem(LAST_CLASS_STORAGE_KEY, currentClass);
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('class') !== currentClass) {
+        url.searchParams.set('class', currentClass);
+        window.history.replaceState({}, '', url.toString());
+      }
+    } catch (_) {}
+  }, [currentClass]);
+
+  const handleCopyClassLink = async (targetCls = currentClass) => {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('class', targetCls);
+      const shareUrl = url.toString();
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = shareUrl;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      showToast(`🔗 已複製【${targetCls}】專屬網址！傳給該班老師即可直接開啟該班`);
+    } catch (_) {
+      showToast(`請複製網址列連結（含 ?class=${targetCls}）分享給該班老師`);
+    }
+  };
 
   // --------------------------------------------------------------------------
   // Firebase 自動掃描舊資料路徑與即時監聽
@@ -2168,17 +2221,20 @@ export default function App() {
           if (metaSnap.exists()) {
             const md = metaSnap.data() || {};
             metaList = ensureArray(md.classes).map(sanitizeStr).filter(Boolean);
-            hiddenSet = new Set(ensureArray(md.deletedClasses).map(sanitizeStr));
+            hiddenSet = new Set(ensureArray(md.deletedClasses).map(sanitizeStr).filter(Boolean));
           }
         } catch (_) {}
-
+        const pref = getInitialPreferredClass();
         const foundNames = best.classDocs.map(x => x.name).filter(n => !hiddenSet.has(n));
-        const finalList = metaList.length > 0
+        let finalList = metaList.length > 0
           ? metaList.filter(n => !hiddenSet.has(n))
           : foundNames;
+        if (pref && !hiddenSet.has(pref) && !finalList.includes(pref)) {
+          finalList = [pref, ...finalList];
+        }
         if (finalList.length > 0) {
           setClasses(finalList);
-          setCurrentClass(finalList[0]);
+          setCurrentClass(pref && !hiddenSet.has(pref) ? pref : finalList[0]);
         }
         setDbStatus('connected');
       } else {
@@ -2208,9 +2264,11 @@ export default function App() {
         setDeletedClasses(delList);
         const delSet = new Set(delList);
         const list = ensureArray(data.classes).map(sanitizeStr).filter(c => c && !delSet.has(c));
-        if (list.length > 0) {
-          setClasses(list);
-          setCurrentClass(prev => (list.includes(prev) ? prev : list[0]));
+        const pref = getInitialPreferredClass();
+        const mergedList = pref && !delSet.has(pref) && !list.includes(pref) ? [pref, ...list] : list;
+        if (mergedList.length > 0) {
+          setClasses(mergedList);
+          setCurrentClass(prev => (mergedList.includes(prev) ? prev : mergedList[0]));
         }
         const globalPwd = data.password ?? data.adminPassword ?? data.passcode ?? data.pin ?? data.adminCreds?.password;
         if (globalPwd !== undefined && globalPwd !== null && String(globalPwd).trim() !== '') {
@@ -3140,12 +3198,16 @@ export default function App() {
 
       {showClassManagerModal && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-[90] flex items-center justify-center p-4 no-print">
-          <div className="bg-white rounded-3xl p-6 max-w-md w-full shadow-2xl space-y-4">
+          <div className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-black text-slate-800 flex items-center gap-2"><Settings className="w-5 h-5 text-indigo-600" /> 班級清單管理</h3>
+              <h3 className="text-lg font-black text-slate-800 flex items-center gap-2"><Settings className="w-5 h-5 text-indigo-600" /> 班級清單與多班共用管理</h3>
               <button onClick={() => setShowClassManagerModal(false)} className="p-1 text-slate-400 hover:text-slate-600"><X className="w-5 h-5" /></button>
             </div>
-            <p className="text-xs font-bold text-slate-500">可在此新增或刪除不需要的舊班級，刪除後系統將不再自動帶出該班級。</p>
+            <div className="text-xs font-bold text-slate-600 bg-slate-50 p-3 rounded-2xl border border-slate-200 space-y-1">
+              <div>💡 <strong>給別班老師使用方式：</strong></div>
+              <div>1. 新增該班級後，點右側「複製專屬連結」傳給該班老師，打開就會直接進入他們的班級（不會先跳您的班）。</div>
+              <div>2. 切換到該班級後點右上角 <KeyRound className="w-3.5 h-3.5 inline text-indigo-600" /> 可為該班設定獨立的導師後台密碼。</div>
+            </div>
             <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
               {classes.map(cls => (
                 <div key={cls} className={`flex items-center justify-between p-3 rounded-2xl border-2 ${currentClass === cls ? 'border-indigo-400 bg-indigo-50/50' : 'border-slate-200 bg-slate-50/60'}`}>
@@ -3154,6 +3216,13 @@ export default function App() {
                     {currentClass === cls && <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-black">目前檢視</span>}
                   </div>
                   <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={() => handleCopyClassLink(cls)}
+                      title="複製此班級專屬網址"
+                      className="px-2.5 py-1 rounded-lg bg-[#EEF2EE] border border-[#CCD2CC] text-xs font-black text-[#4F6151] hover:bg-[#7E9280] hover:text-white flex items-center gap-1 transition"
+                    >
+                      <Copy className="w-3 h-3" /> 複製專屬連結
+                    </button>
                     {currentClass !== cls && (
                       <button onClick={() => { setCurrentClass(cls); setShowClassManagerModal(false); }} className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-xs font-black text-slate-700 hover:bg-indigo-50">切換</button>
                     )}
@@ -3260,6 +3329,9 @@ export default function App() {
               <select value={currentClass} onChange={e => setCurrentClass(e.target.value)} className="bg-transparent font-black text-[#5B656E] text-sm outline-none cursor-pointer">
                 {classes.map(c => <option key={c} value={c}>{c}</option>)}
               </select>
+              <button onClick={() => handleCopyClassLink(currentClass)} title="複製本班專屬網址（分享給該班老師或加入書籤）" className="p-1 rounded-lg bg-[#FAF9F6] border border-[#DBD2C9] text-[#5B656E] hover:bg-[#7A848D] hover:text-white transition">
+                <Copy className="w-3.5 h-3.5" />
+              </button>
               {isAdmin && (
                 <>
                   <button onClick={handleAddClass} title="新增班級" className="p-1 rounded-lg bg-[#7A848D] text-white hover:bg-[#67717A] transition">
