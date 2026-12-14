@@ -4,8 +4,8 @@ import { getAuth, signInAnonymously } from 'firebase/auth';
 import { getFirestore, doc, setDoc, getDoc, getDocs, deleteDoc, collection, onSnapshot } from 'firebase/firestore';
 import {
   Clock, Users, Grid, Briefcase, ClipboardList, Printer, Plus, Trash2, Edit3,
-  X, AlertTriangle, Download, Save, Lock, Unlock, RefreshCw,
-  Upload, ArrowUpDown, Sparkles, Shield, Calendar,
+  Check, X, AlertTriangle, Download, Save, Lock, Unlock, RefreshCw,
+  Upload, ArrowUpDown, BookX, Sparkles, Shield, Calendar,
   RotateCcw, UserPlus, KeyRound, Database, Pin, BarChart3, Settings, CheckSquare,
   Bell, MessageSquare, Copy
 } from 'lucide-react';
@@ -337,6 +337,24 @@ function AttendanceBoard({
   const [activeCollectionId, setActiveCollectionId] = useState(null);
   const [newCollectionTitle, setNewCollectionTitle] = useState('');
 
+  // 幸運抽籤狀態與動畫控制
+  const [showDrawModal, setShowDrawModal] = useState(false);
+  const [drawCount, setDrawCount] = useState(1);
+  const [drawGender, setDrawGender] = useState('all'); // 'all' | '男' | '女'
+  const [drawExcludeAbsent, setDrawExcludeAbsent] = useState(true);
+  const [drawNoRepeat, setDrawNoRepeat] = useState(true);
+  const [drawnHistory, setDrawnHistory] = useState([]);
+  const [isDrawing, setIsDrawing] = useState(false);
+  const [rollingPreview, setRollingPreview] = useState([]);
+  const [drawWinners, setDrawWinners] = useState([]);
+  const drawTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (drawTimerRef.current) clearTimeout(drawTimerRef.current);
+    };
+  }, []);
+
   useEffect(() => {
     setIsScreenLocked(!isAdmin);
   }, [isAdmin]);
@@ -649,14 +667,11 @@ function AttendanceBoard({
       const st = getStat(key);
 
       if (rec.status === 'leave') {
-        // 請假(有告知)：保留連續準時天數
         newStats[key] = st;
       } else if (rec.status === 'truant') {
-        // 曠課(未告知)：連續準時歸零
         st.streak = 0;
         newStats[key] = st;
       } else if (rec.status === 'late') {
-        // 遲到結算不自動扣盾牌，累計滿 2 次產生 1 次多運動時間
         st.streak = 0;
         st.accumulatedLate += 1;
         if (st.accumulatedLate >= 2) {
@@ -962,6 +977,65 @@ function AttendanceBoard({
 
   const todayContactUnsubmittedCount = todayUnsubmittedContactList.length;
 
+  // 符合抽籤條件的候選學生名單
+  const eligibleDrawPool = useMemo(() => {
+    const historySet = new Set(drawnHistory.map(String));
+    return students.filter(s => {
+      const key = String(s.number);
+      if (drawGender !== 'all' && s.gender !== drawGender) return false;
+      if (drawExcludeAbsent) {
+        const st = todayRecord.students?.[key]?.status;
+        if (st === 'leave' || st === 'truant') return false;
+      }
+      if (drawNoRepeat && historySet.has(key)) return false;
+      return true;
+    });
+  }, [students, drawGender, drawExcludeAbsent, drawNoRepeat, drawnHistory, todayRecord]);
+
+  const pickRandomSubset = (pool, count) => {
+    const arr = [...pool];
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr.slice(0, count);
+  };
+
+  const handleStartLuckyDraw = () => {
+    if (isDrawing) return;
+    if (eligibleDrawPool.length === 0) {
+      showToast('⚠️ 目前沒有符合條件的候選學生，請放寬條件或重置已抽名單！');
+      return;
+    }
+    const targetCount = Math.min(Math.max(1, Number(drawCount) || 1), eligibleDrawPool.length);
+    setDrawCount(targetCount);
+    setIsDrawing(true);
+    setDrawWinners([]);
+
+    let step = 0;
+    const totalSteps = 18;
+    const runStep = () => {
+      step += 1;
+      const preview = pickRandomSubset(eligibleDrawPool, targetCount);
+      setRollingPreview(preview);
+
+      if (step < totalSteps) {
+        const delay = step < 10 ? 60 : step < 15 ? 115 : 185;
+        drawTimerRef.current = setTimeout(runStep, delay);
+      } else {
+        const finalWinners = pickRandomSubset(eligibleDrawPool, targetCount);
+        setRollingPreview([]);
+        setDrawWinners(finalWinners);
+        setIsDrawing(false);
+        if (drawNoRepeat) {
+          setDrawnHistory(prev => Array.from(new Set([...prev, ...finalWinners.map(w => w.number)])));
+        }
+        finalWinners.forEach(w => triggerPop(String(w.number), '🎯 幸運中籤！', 'indigo'));
+      }
+    };
+    runStep();
+  };
+
   const handleQuickSubmitContact = (student) => {
     if (isScreenLocked || todayRecord.noContactBook) return;
     const key = String(student.number);
@@ -990,9 +1064,12 @@ function AttendanceBoard({
     const isBoy = student.gender === '男';
     const pop = popEffects[key];
     const isCollected = activeCollection ? ensureArray(activeCollection.submitted).map(String).includes(key) : false;
+    const isDrawnWinner = drawWinners.some(w => String(w.number) === key);
 
     const cardBg =
-      rec.status === 'late'
+      isDrawnWinner
+        ? 'bg-[#ECEFF1] border-[#5C7488] ring-4 ring-[#5C7488]/45 shadow-md scale-[1.02]'
+        : rec.status === 'late'
         ? 'bg-[#F5E4E4] border-[#976666] ring-2 ring-[#976666]/40 shadow-sm'
         : rec.status === 'truant'
         ? 'bg-[#F3EAE4] border-[#8C533E] ring-1 ring-[#8C533E]/40'
@@ -1053,6 +1130,11 @@ function AttendanceBoard({
           </div>
 
           <div className="flex flex-wrap gap-1 mt-1">
+            {isDrawnWinner && (
+              <span className="inline-flex items-center px-1.5 py-0.2 rounded-full text-[10px] font-black bg-[#5C7488] text-white animate-pulse">
+                🎯 中籤
+              </span>
+            )}
             {rec.status === 'late' && (
               <span className={`inline-flex items-center px-1.5 py-0.2 rounded-full text-[10px] font-black text-white ${rec.time ? 'bg-[#7A848D]' : 'bg-[#976666]'}`}>
                 {rec.time ? `⏰ ${rec.time}到` : '⏳ 遲到(未到)'}
@@ -1308,6 +1390,20 @@ function AttendanceBoard({
             <span>大屏鎖定中：遲到同學請直接點自己的座位報到到校（登記後僅老師可修改）；其他資料皆為唯讀展示。</span>
           </div>
           <div className="flex items-center gap-2">
+            {drawWinners.length > 0 && (
+              <button
+                onClick={() => setDrawWinners([])}
+                className="px-2.5 py-1.5 rounded-xl bg-white border border-[#99A8B5] text-[#3F5364] font-bold text-xs"
+              >
+                清除中籤標記
+              </button>
+            )}
+            <button
+              onClick={() => setShowDrawModal(true)}
+              className="px-3.5 py-1.5 rounded-xl bg-[#5C7488] hover:bg-[#4A6072] text-white font-black text-xs flex items-center gap-1 shadow-sm transition"
+            >
+              🎲 幸運抽籤
+            </button>
             <button onClick={() => setIsTeacherView(v => !v)} className="px-3 py-1.5 rounded-xl bg-white border border-[#DBD2C9] text-[#5B656E] font-bold text-xs flex items-center gap-1">
               <ArrowUpDown className="w-3.5 h-3.5" /> {isTeacherView ? '講台視角' : '學生視角'}
             </button>
@@ -1341,6 +1437,20 @@ function AttendanceBoard({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              {drawWinners.length > 0 && (
+                <button
+                  onClick={() => setDrawWinners([])}
+                  className="px-2.5 py-1.5 rounded-xl bg-white border border-[#99A8B5] text-[#3F5364] font-bold text-xs"
+                >
+                  清除中籤
+                </button>
+              )}
+              <button
+                onClick={() => setShowDrawModal(true)}
+                className="px-3 py-1.5 rounded-xl bg-[#5C7488] hover:bg-[#4A6072] text-white font-black text-xs flex items-center gap-1 shadow-sm transition"
+              >
+                🎲 幸運抽籤
+              </button>
               <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1">
                 <Calendar className="w-4 h-4 text-indigo-500" />
                 <input type="date" value={selectedDate} onChange={(e) => setSelectedDate(e.target.value)} className="bg-transparent text-xs sm:text-sm font-bold text-slate-700 outline-none" />
@@ -1903,29 +2013,29 @@ function AttendanceBoard({
                 </div>
               </div>
               <div className="space-y-2.5">
-              <button
-                type="button"
-                disabled={st.shields <= 0}
-                onClick={() => handleUseShieldForExercise(stu)}
-                className={`w-full py-3 rounded-xl font-black text-sm flex items-center justify-center gap-1.5 shadow-sm transition ${
-                  st.shields > 0
-                    ? 'bg-[#5C7488] hover:bg-[#4A6072] text-white'
-                    : 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                }`}
-              >
-                🛡️ 使用 1 張盾牌（少跑 1 圈/1 分鐘）
-              </button>
-              <button
-                type="button"
-                onClick={() => handleCompleteExerciseRun(stu)}
-                className="w-full py-3 rounded-xl bg-[#738A75] hover:bg-[#5F7561] text-white font-black text-sm flex items-center justify-center gap-1.5 shadow-sm transition"
-              >
-                ✅ 已完成多運動時間（消除 1 次）
-              </button>
+                <button
+                  type="button"
+                  disabled={st.shields <= 0}
+                  onClick={() => handleUseShieldForExercise(stu)}
+                  className={`w-full py-3 rounded-xl font-black text-sm flex items-center justify-center gap-1.5 shadow-sm transition ${
+                    st.shields > 0
+                      ? 'bg-[#5C7488] hover:bg-[#4A6072] text-white'
+                      : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                  }`}
+                >
+                  🛡️ 使用 1 張盾牌（少跑 1 圈/1 分鐘）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCompleteExerciseRun(stu)}
+                  className="w-full py-3 rounded-xl bg-[#738A75] hover:bg-[#5F7561] text-white font-black text-sm flex items-center justify-center gap-1.5 shadow-sm transition"
+                >
+                  ✅ 已完成多運動時間（消除 1 次）
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      );
+        );
       })()}
 
       {/* 上課時直接點擊盾牌使用／註記彈窗 */}
@@ -2083,12 +2193,240 @@ function AttendanceBoard({
           </form>
         </div>
       )}
+
+      {/* 🎲 幸運抽籤互動視窗 */}
+      {showDrawModal && (
+        <div className="fixed inset-0 bg-slate-900/55 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-[#FAF8F5] rounded-3xl p-6 w-full max-w-xl shadow-2xl border-2 border-[#99A8B5] space-y-4">
+            <div className="flex items-center justify-between border-b border-[#DBD2C9] pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-[#5C7488] text-white flex items-center justify-center text-xl shadow-sm">
+                  🎲
+                </div>
+                <div>
+                  <h3 className="text-lg font-black text-[#3F454A]">班級幸運抽籤</h3>
+                  <p className="text-xs font-bold text-[#7A848D]">
+                    目前符合條件候選人：<span className="text-[#5C7488] font-black">{eligibleDrawPool.length}</span> 人（全班 {students.length} 人）
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isDrawing}
+                onClick={() => setShowDrawModal(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-200/60"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-white rounded-2xl p-4 border border-[#DBD2C9] space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <div className="text-xs font-black text-slate-600 mb-1.5">1. 篩選對象性別</div>
+                  <div className="grid grid-cols-3 gap-1.5 bg-[#EFECE6] p-1 rounded-xl">
+                    {[
+                      { id: 'all', label: '全班不限' },
+                      { id: '男', label: '👦 男生' },
+                      { id: '女', label: '👧 女生' }
+                    ].map(opt => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={isDrawing}
+                        onClick={() => setDrawGender(opt.id)}
+                        className={`py-1.5 rounded-lg text-xs font-black transition ${
+                          drawGender === opt.id
+                            ? opt.id === '男'
+                              ? 'bg-[#5C7488] text-white shadow-sm'
+                              : opt.id === '女'
+                              ? 'bg-[#A87271] text-white shadow-sm'
+                              : 'bg-[#7A848D] text-white shadow-sm'
+                            : 'text-slate-600 hover:bg-white/70'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-xs font-black text-slate-600 mb-1.5">2. 抽取人數</div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isDrawing}
+                      onClick={() => setDrawCount(c => Math.max(1, (Number(c) || 1) - 1))}
+                      className="w-8 h-8 rounded-xl bg-slate-100 hover:bg-slate-200 font-black text-base text-slate-700"
+                    >
+                      -
+                    </button>
+                    <input
+                      type="number"
+                      min="1"
+                      max={Math.max(1, eligibleDrawPool.length)}
+                      disabled={isDrawing}
+                      value={drawCount}
+                      onChange={e => setDrawCount(e.target.value)}
+                      className="w-16 text-center border-2 border-slate-200 rounded-xl py-1 text-sm font-black text-slate-800 outline-none focus:border-[#5C7488]"
+                    />
+                    <button
+                      type="button"
+                      disabled={isDrawing}
+                      onClick={() => setDrawCount(c => Math.min(Math.max(1, eligibleDrawPool.length), (Number(c) || 1) + 1))}
+                      className="w-8 h-8 rounded-xl bg-slate-100 hover:bg-slate-200 font-black text-base text-slate-700"
+                    >
+                      +
+                    </button>
+                    <div className="flex gap-1 ml-1">
+                      {[1, 2, 3, 5].map(n => (
+                        <button
+                          key={n}
+                          type="button"
+                          disabled={isDrawing}
+                          onClick={() => setDrawCount(n)}
+                          className={`px-2 py-1 rounded-lg text-xs font-black border ${
+                            Number(drawCount) === n
+                              ? 'bg-[#5C7488] text-white border-[#5C7488]'
+                              : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {n}人
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-600">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={isDrawing}
+                    checked={drawExcludeAbsent}
+                    onChange={e => setDrawExcludeAbsent(e.target.checked)}
+                    className="w-4 h-4 accent-[#5C7488]"
+                  />
+                  <span>排除今日請假／曠課同學</span>
+                </label>
+
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={isDrawing}
+                      checked={drawNoRepeat}
+                      onChange={e => setDrawNoRepeat(e.target.checked)}
+                      className="w-4 h-4 accent-[#5C7488]"
+                    />
+                    <span>不重複抽籤（已抽 {drawnHistory.length} 人）</span>
+                  </label>
+                  {drawnHistory.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={isDrawing}
+                      onClick={() => { setDrawnHistory([]); showToast('🔄 已重置本輪已抽名單'); }}
+                      className="px-2 py-0.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-black"
+                    >
+                      重置名單
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl p-5 border-2 border-dashed border-[#99A8B5] min-h-[160px] flex flex-col items-center justify-center">
+              {isDrawing ? (
+                <div className="w-full space-y-3 text-center">
+                  <div className="text-xs font-black text-[#5C7488] animate-pulse tracking-widest">
+                    🎲 命運轉盤抽選中...
+                  </div>
+                  <div className="flex flex-wrap justify-center gap-2.5">
+                    {rollingPreview.map((stu, idx) => {
+                      const isBoy = stu.gender === '男';
+                      return (
+                        <div
+                          key={`roll-${idx}-${stu.number}`}
+                          className={`px-4 py-3 rounded-2xl border-2 flex items-center gap-2 shadow-sm scale-105 transition-transform duration-75 ${
+                            isBoy ? 'bg-[#DCE5EC] border-[#5C7488] text-[#2D3D4A]' : 'bg-[#F2E2E1] border-[#A87271] text-[#523434]'
+                          }`}
+                        >
+                          <span className={`px-2 py-0.5 rounded-lg text-sm font-black text-white ${isBoy ? 'bg-[#5C7488]' : 'bg-[#A87271]'}`}>
+                            {stu.number}
+                          </span>
+                          <span className="text-xl font-black">{stu.name}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : drawWinners.length > 0 ? (
+                <div className="w-full space-y-3 text-center">
+                  <div className="text-xs font-black text-[#835555] tracking-wider">
+                    🎉 恭喜以下 {drawWinners.length} 位同學中籤！
+                  </div>
+                  <div className="flex flex-wrap justify-center gap-3">
+                    {drawWinners.map(stu => {
+                      const isBoy = stu.gender === '男';
+                      return (
+                        <div
+                          key={`win-${stu.number}`}
+                          className={`px-5 py-3.5 rounded-2xl border-2 flex items-center gap-2.5 shadow-md animate-bounce ${
+                            isBoy ? 'bg-[#DCE5EC] border-[#5C7488] text-[#2D3D4A]' : 'bg-[#F2E2E1] border-[#A87271] text-[#523434]'
+                          }`}
+                        >
+                          <span className={`px-2.5 py-1 rounded-xl text-base font-black text-white ${isBoy ? 'bg-[#5C7488]' : 'bg-[#A87271]'}`}>
+                            {stu.number}號
+                          </span>
+                          <span className="text-2xl font-black">{stu.name}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <div className="text-center space-y-1">
+                  <div className="text-3xl">🎯</div>
+                  <div className="text-sm font-black text-slate-600">設定好人數與性別後，點擊下方「開始抽籤」</div>
+                  <div className="text-xs font-bold text-slate-400">中籤同學也會同步在座位表上亮起標記！</div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isDrawing}
+                onClick={() => setShowDrawModal(false)}
+                className="px-4 py-2.5 rounded-xl bg-slate-200/80 hover:bg-slate-300/80 text-slate-700 font-bold text-xs sm:text-sm"
+              >
+                {drawWinners.length > 0 ? '關閉（保留座位標記）' : '取消'}
+              </button>
+              <button
+                type="button"
+                disabled={isDrawing || eligibleDrawPool.length === 0}
+                onClick={handleStartLuckyDraw}
+                className={`px-6 py-2.5 rounded-xl font-black text-sm text-white shadow-md flex items-center gap-2 transition active:scale-95 ${
+                  isDrawing || eligibleDrawPool.length === 0
+                    ? 'bg-slate-400 cursor-not-allowed'
+                    : 'bg-gradient-to-r from-[#5C7488] to-[#976666] hover:opacity-95'
+                }`}
+              >
+                <span>🎲</span>
+                <span>{isDrawing ? '抽選中...' : drawWinners.length > 0 ? '再抽一次' : '開始抽籤'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
 // ============================================================================
-// 模組 1B：後台早自習出缺勤、多運動與盾牌折抵結算 (AttendanceAdminReport)
+// 模組 1B：後台早自習出缺勤、盾牌折抵與分天備忘錄總覽 (AttendanceAdminReport)
 // ============================================================================
 function AttendanceAdminReport({
   students, attendanceData, onUpdateAttendance, classTitle, showToast, openConfirm
@@ -2097,8 +2435,9 @@ function AttendanceAdminReport({
   const [filterMode, setFilterMode] = useState('all');
   const [sortBy, setSortBy] = useState('number');
   const [newColInput, setNewColInput] = useState('');
-  const [memoDateInput, setMemoDateInput] = useState(getTodayStr());
+  const [memoDate, setMemoDate] = useState(getTodayStr());
   const [memoText, setMemoText] = useState('');
+  const [adminExerciseStu, setAdminExerciseStu] = useState(null);
 
   const records = attendanceData?.records || {};
   const stats = attendanceData?.stats || {};
@@ -2112,11 +2451,29 @@ function AttendanceAdminReport({
   const thisMonthPrefix = todayStr.slice(0, 7);
 
   useEffect(() => {
-    const existing = dailyMemos[memoDateInput]?.text || (memoDateInput === todayStr ? attendanceData?.teacherMemo?.text || '' : '');
+    const existing = dailyMemos[memoDate]?.text || (memoDate === todayStr ? attendanceData?.teacherMemo?.text || '' : '');
     setMemoText(existing);
-  }, [memoDateInput, dailyMemos, attendanceData?.teacherMemo?.text, todayStr]);
+  }, [memoDate, dailyMemos, attendanceData?.teacherMemo?.text, todayStr]);
 
-  // 今日聯絡簿未交名單
+  const getStat = (stuKey) => ({
+    accumulatedLate: 0,
+    runCount: 0,
+    streak: 0,
+    shields: 0,
+    shieldDiscount: 0,
+    ...(stats[stuKey] || {})
+  });
+
+  const memoHistoryList = useMemo(() => {
+    const merged = { ...dailyMemos };
+    if (attendanceData?.teacherMemo?.text && !merged[todayStr]) {
+      merged[todayStr] = attendanceData.teacherMemo;
+    }
+    return Object.entries(merged)
+      .filter(([, v]) => v && v.text)
+      .sort((a, b) => b[0].localeCompare(a[0]));
+  }, [dailyMemos, attendanceData?.teacherMemo, todayStr]);
+
   const todayUnsubmittedContact = useMemo(() => {
     if (todayRec.noContactBook) return [];
     return students.filter(s => {
@@ -2127,7 +2484,7 @@ function AttendanceAdminReport({
 
   const handleMarkContactLateSubmit = (stu) => {
     const key = String(stu.number);
-    const prev = todayRec.students?.[key] || { status: 'ontime', time: '' };
+    const prev = todayRec.students?.[key] || { status: 'ontime' };
     onUpdateAttendance({
       ...attendanceData,
       records: {
@@ -2194,32 +2551,77 @@ function AttendanceAdminReport({
     const updatedAt = clean ? `${nowTime.toLocaleDateString('zh-TW')} ${hm}` : '';
     const nextDailyMemos = { ...dailyMemos };
     if (clean) {
-      nextDailyMemos[memoDateInput] = { text: clean, updatedAt };
+      nextDailyMemos[memoDate] = { text: clean, updatedAt };
     } else {
-      delete nextDailyMemos[memoDateInput];
+      delete nextDailyMemos[memoDate];
     }
-    const nextPayload = { ...attendanceData, dailyMemos: nextDailyMemos };
-    if (memoDateInput === todayStr) {
+    const nextPayload = {
+      ...attendanceData,
+      dailyMemos: nextDailyMemos
+    };
+    if (memoDate === todayStr) {
       nextPayload.teacherMemo = { text: clean, updatedAt };
     }
     onUpdateAttendance(nextPayload);
-    showToast(clean ? `📢 已儲存【${memoDateInput}】轉達備忘錄並同步教室大屏！` : `🗑️ 已清空【${memoDateInput}】轉達備忘錄`);
+    showToast(clean ? `📢 已儲存【${memoDate}】轉達備忘錄並同步教室大屏！` : `🗑️ 已清空【${memoDate}】轉達備忘錄`);
   };
 
-  const recordedMemosList = useMemo(() => {
-    const merged = { ...dailyMemos };
-    if (attendanceData?.teacherMemo?.text && !merged[todayStr]) {
-      merged[todayStr] = attendanceData.teacherMemo;
+  const handleAdminUseShield = (stu) => {
+    const key = String(stu.number);
+    const st = getStat(key);
+    if (st.runCount <= 0) return;
+    if (st.shields <= 0) {
+      showToast(`⚠️ ${stu.number}號 ${stu.name} 沒有🛡️ 盾牌，須跑滿 ${getExerciseLabel(st)}`);
+      return;
     }
-    return Object.entries(merged)
-      .filter(([, obj]) => obj?.text)
-      .sort((a, b) => b[0].localeCompare(a[0]));
-  }, [dailyMemos, attendanceData?.teacherMemo, todayStr]);
+    const nextShields = st.shields - 1;
+    const nextDiscount = (Number(st.shieldDiscount) || 0) + 1;
+    if (nextDiscount >= 3) {
+      const nextRunCount = Math.max(0, st.runCount - 1);
+      onUpdateAttendance({
+        ...attendanceData,
+        stats: { ...stats, [key]: { ...st, shields: nextShields, runCount: nextRunCount, shieldDiscount: 0 } }
+      });
+      showToast(`🛡️ ${stu.number}號 ${stu.name} 已使用 3 張盾牌全數折抵免跑！`);
+      if (nextRunCount <= 0) setAdminExerciseStu(null);
+    } else {
+      const nextLabel = `N+${3 - nextDiscount}`;
+      onUpdateAttendance({
+        ...attendanceData,
+        stats: { ...stats, [key]: { ...st, shields: nextShields, shieldDiscount: nextDiscount } }
+      });
+      showToast(`🛡️ ${stu.number}號 ${stu.name} 已用掉 1 張盾牌，少跑 1 圈/分（目前 ${nextLabel}）`);
+    }
+  };
+
+  const handleBatchUseShieldsAfterClass = () => {
+    const eligible = runnersList.filter(s => s.shields > 0);
+    if (eligible.length === 0) {
+      showToast('目前名單中沒有持有🛡️ 盾牌的同學');
+      return;
+    }
+    openConfirm(`確定要幫名單中所有持有盾牌的 ${eligible.length} 位同學各使用掉 1 張🛡️ 盾牌（少跑 1 圈/1 分鐘）嗎？`, () => {
+      const nextStats = { ...stats };
+      eligible.forEach(s => {
+        const key = String(s.number);
+        const st = getStat(key);
+        const nextShields = st.shields - 1;
+        const nextDiscount = (Number(st.shieldDiscount) || 0) + 1;
+        if (nextDiscount >= 3) {
+          nextStats[key] = { ...st, shields: nextShields, runCount: Math.max(0, st.runCount - 1), shieldDiscount: 0 };
+        } else {
+          nextStats[key] = { ...st, shields: nextShields, shieldDiscount: nextDiscount };
+        }
+      });
+      onUpdateAttendance({ ...attendanceData, stats: nextStats });
+      showToast(`🛡️ 已批次幫 ${eligible.length} 位同學各折抵 1 圈/1 分鐘！`);
+    });
+  };
 
   const studentSummaries = useMemo(() => {
     return students.map(s => {
       const key = String(s.number);
-      const st = { accumulatedLate: 0, runCount: 0, streak: 0, shields: 0, shieldDiscount: 0, ...(stats[key] || {}) };
+      const st = getStat(key);
       let weekLate = 0, monthLate = 0, totalLate = 0, totalLeave = 0, totalTruant = 0, weekContact = 0, totalContact = 0;
 
       Object.entries(records).forEach(([dateKey, dayRec]) => {
@@ -2269,14 +2671,14 @@ function AttendanceAdminReport({
         students.forEach(stu => {
           const info = stuMap[String(stu.number)];
           const label = `${stu.number}號 ${stu.name}`;
-          if (info?.status === 'late') lates.push(info.time ? `${label}(${info.time}到校)` : `${label}(未登記到校)`);
+          if (info?.status === 'late') lates.push({ label, time: info.time || '' });
           if (info?.status === 'leave') leaves.push(label);
           if (info?.status === 'truant') truants.push(label);
           if (!dayRec?.noContactBook && info?.status !== 'leave' && info?.status !== 'truant' && !info?.contactBookSubmitted) {
             unsubmittedContacts.push(label);
           }
         });
-        const memoInfo = dailyMemos[dateKey] || (dateKey === todayStr ? attendanceData?.teacherMemo : null);
+        const memoItem = dailyMemos[dateKey] || (dateKey === todayStr ? attendanceData?.teacherMemo : null);
         return {
           dateKey,
           settled: !!dayRec?.settled,
@@ -2285,64 +2687,20 @@ function AttendanceAdminReport({
           leaves,
           truants,
           contacts: unsubmittedContacts,
-          memoText: memoInfo?.text || ''
+          memoText: memoItem?.text || ''
         };
       });
-  }, [records, students, dailyMemos, todayStr, attendanceData?.teacherMemo]);
+  }, [records, students, dailyMemos, attendanceData?.teacherMemo, todayStr]);
 
   const totalPendingRuns = studentSummaries.reduce((acc, s) => acc + s.runCount, 0);
   const runnersList = studentSummaries.filter(s => s.runCount > 0);
   const totalWeekLates = studentSummaries.reduce((acc, s) => acc + s.weekLate, 0);
   const totalShieldHolders = studentSummaries.filter(s => s.shields > 0).length;
 
-  const handleUseShieldForRun = (stu) => {
-    const key = String(stu.number);
-    const prevSt = { accumulatedLate: 0, runCount: 0, streak: 0, shields: 0, shieldDiscount: 0, ...(stats[key] || {}) };
-    if (prevSt.shields <= 0 || prevSt.runCount <= 0) return;
-    const nextShields = prevSt.shields - 1;
-    const nextDiscount = (Number(prevSt.shieldDiscount) || 0) + 1;
-    if (nextDiscount >= 3) {
-      onUpdateAttendance({
-        ...attendanceData,
-        stats: { ...stats, [key]: { ...prevSt, shields: nextShields, runCount: Math.max(0, prevSt.runCount - 1), shieldDiscount: 0 } }
-      });
-      showToast(`🛡️ ${stu.number}號 ${stu.name} 使用 3 張盾牌全數折抵免跑 1 次！`);
-    } else {
-      onUpdateAttendance({
-        ...attendanceData,
-        stats: { ...stats, [key]: { ...prevSt, shields: nextShields, shieldDiscount: nextDiscount } }
-      });
-      showToast(`🛡️ ${stu.number}號 ${stu.name} 已使用 1 張盾牌，少跑 1 圈/分（目前 N+${3 - nextDiscount}）`);
-    }
-  };
-
-  const handleBatchRedeemShields = () => {
-    const eligible = runnersList.filter(s => s.shields > 0);
-    if (eligible.length === 0) return;
-    openConfirm(`確定為目前 ${eligible.length} 位持有盾牌的多運動同學，每人各使用 1 張 🛡️ 盾牌少跑 1 圈/分嗎？`, () => {
-      const nextStats = { ...stats };
-      eligible.forEach(s => {
-        const key = String(s.number);
-        const prevSt = { accumulatedLate: 0, runCount: 0, streak: 0, shields: 0, shieldDiscount: 0, ...(nextStats[key] || {}) };
-        if (prevSt.shields > 0 && prevSt.runCount > 0) {
-          const nextShields = prevSt.shields - 1;
-          const nextDiscount = (Number(prevSt.shieldDiscount) || 0) + 1;
-          if (nextDiscount >= 3) {
-            nextStats[key] = { ...prevSt, shields: nextShields, runCount: Math.max(0, prevSt.runCount - 1), shieldDiscount: 0 };
-          } else {
-            nextStats[key] = { ...prevSt, shields: nextShields, shieldDiscount: nextDiscount };
-          }
-        }
-      });
-      onUpdateAttendance({ ...attendanceData, stats: nextStats });
-      showToast(`🛡️ 已為 ${eligible.length} 位同學折抵 1 張盾牌！`);
-    });
-  };
-
   const handleClearRun = (stu) => {
-    openConfirm(`確定核銷 ${stu.number}號 ${stu.name} 已完成 1 次「🏃 ${getExerciseLabel(stu)}」多運動時間嗎？`, () => {
+    openConfirm(`確定核銷 ${stu.number}號 ${stu.name} 已完成 1 次多運動（${getExerciseLabel(stu)}）嗎？`, () => {
       const key = String(stu.number);
-      const prevSt = { accumulatedLate: 0, runCount: 0, streak: 0, shields: 0, shieldDiscount: 0, ...(stats[key] || {}) };
+      const prevSt = getStat(key);
       onUpdateAttendance({
         ...attendanceData,
         stats: { ...stats, [key]: { ...prevSt, runCount: Math.max(0, prevSt.runCount - 1), shieldDiscount: 0 } }
@@ -2361,11 +2719,10 @@ function AttendanceAdminReport({
   };
 
   const handleExportSummary = () => {
-    const headers = ['座號', '姓名', '性別', '本週遲到', '本月遲到', '累計遲到總次數', '目前未抵銷遲到', '多運動次數', '目前圈數標準', '連續準時', '預存盾牌', '本週聯絡簿未交', '累計聯絡簿未交', '累計請假(有告知)', '累計曠課(未告知)'];
+    const headers = ['座號', '姓名', '性別', '本週遲到', '本月遲到', '累計遲到總次數', '目前未抵銷遲到', '多運動次數', '目前圈數標準', '連續準時', '榮譽盾牌', '本週聯絡簿未交', '累計聯絡簿未交', '請假(有告知)', '曠課(未告知)'];
     const rows = studentSummaries.map(s => [
       s.number, s.name, s.gender, s.weekLate, s.monthLate, s.totalLate,
-      s.accumulatedLate, s.runCount, s.runCount > 0 ? getExerciseLabel(s) : '-',
-      s.streak, s.shields, s.weekContact, s.totalContact, s.totalLeave, s.totalTruant
+      s.accumulatedLate, s.runCount, s.runCount > 0 ? getExerciseLabel(s) : '-', s.streak, s.shields, s.weekContact, s.totalContact, s.totalLeave, s.totalTruant
     ]);
     downloadCSV(`${classTitle}_早自習出缺勤總表_${todayStr}.csv`, headers, rows);
     showToast('📥 已匯出全班出缺勤總表 CSV');
@@ -2373,21 +2730,21 @@ function AttendanceAdminReport({
 
   return (
     <div className="space-y-5">
-      {/* 下課後多運動 ＆ 盾牌折抵結算區 */}
-      <div className="bg-white rounded-3xl p-5 border-2 border-[#C09D9B] shadow-sm space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* 1. 下課後多運動 ＆ 盾牌折抵結算區 */}
+      <div className="bg-white rounded-3xl p-5 border-2 border-[#C09D9B] shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-base font-black text-slate-800 flex items-center gap-2">
-              🏃 下課後多運動 ＆ 盾牌折抵結算區 ({runnersList.length} 人)
+              🏃 下課後多運動 ＆ 盾牌折抵結算（上完課點選使用盾牌）
             </h3>
-            <p className="text-xs font-bold text-slate-500">
-              連續 3 天準時可獲 1 張 🛡️ 盾牌；上完課後可幫有盾牌的同學使用盾牌少跑 1 圈/分，無盾牌者須跑滿標準並點「已跑完」核銷。
+            <p className="text-xs font-bold text-slate-500 mt-0.5">
+              連續 3 天準時可得 1 張 🛡️ 盾牌（可少跑 1 圈/1 分鐘）；無盾牌的遲到累積同學則需跑滿標準圈數（N+3）。
             </p>
           </div>
           {runnersList.some(s => s.shields > 0) && (
             <button
-              onClick={handleBatchRedeemShields}
-              className="px-4 py-2 rounded-xl bg-[#5C7488] hover:bg-[#4A6072] text-white font-black text-xs shadow-sm transition"
+              onClick={handleBatchUseShieldsAfterClass}
+              className="px-4 py-2 rounded-xl bg-[#5C7488] hover:bg-[#4A6072] text-white font-black text-xs shadow-sm flex items-center gap-1.5 transition"
             >
               🛡️ 一鍵幫有盾牌者各折抵 1 圈/分
             </button>
@@ -2395,8 +2752,8 @@ function AttendanceAdminReport({
         </div>
 
         {runnersList.length === 0 ? (
-          <div className="text-xs font-black text-[#4F6151] bg-[#EEF2EE] p-3.5 rounded-2xl border border-[#CCD2CC]">
-            🎉 目前沒有需要多運動的同學，全班表現很棒！
+          <div className="text-xs font-black text-[#4F6151] bg-[#EEF2EE] px-4 py-3 rounded-2xl border border-[#CCD2CC]">
+            🎉 目前沒有累積遲到需要多運動的同學！
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -2405,38 +2762,39 @@ function AttendanceAdminReport({
               return (
                 <div
                   key={s.id}
-                  className={`p-3.5 rounded-2xl border-2 space-y-2.5 ${
-                    hasShield ? 'bg-[#ECEFF1] border-[#99A8B5]' : 'bg-[#F5ECEC] border-[#C09D9B]'
+                  className={`p-3.5 rounded-2xl border-2 flex flex-col justify-between gap-3 ${
+                    hasShield ? 'bg-[#ECEFF1] border-[#6D8294]' : 'bg-[#F5ECEC] border-[#976666]'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="font-black text-sm text-slate-800">
-                      {s.number}號 {s.name}
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="font-black text-sm text-slate-800">
+                        {s.number}號 {s.name}
+                        <span className="ml-2 px-2 py-0.5 rounded-md bg-[#976666] text-white text-xs">
+                          {getExerciseLabel(s)}{s.runCount > 1 ? ` ×${s.runCount}次` : ''}
+                        </span>
+                      </div>
+                      <div className="text-xs font-bold mt-1">
+                        {hasShield ? (
+                          <span className="text-[#3F5364] font-black">🛡️ 持有 {s.shields} 張盾牌（可折抵少跑）</span>
+                        ) : (
+                          <span className="text-[#835555] font-black">🚨 無盾牌（遲到須跑滿 {getExerciseLabel(s)}）</span>
+                        )}
+                      </div>
                     </div>
-                    <span className="px-2 py-0.5 rounded-lg bg-[#976666] text-white text-xs font-black">
-                      🏃 {getExerciseLabel(s)}{s.runCount > 1 ? ` ×${s.runCount}` : ''}
-                    </span>
                   </div>
-                  <div className="flex items-center justify-between text-xs font-black">
-                    {hasShield ? (
-                      <span className="text-[#3F5364]">🛡️ 持有 {s.shields} 張盾牌（可折抵）</span>
-                    ) : (
-                      <span className="text-[#8A5B5B]">🚨 無盾牌（遲到須跑滿 N+3）</span>
-                    )}
-                    <span className="text-slate-500">本週遲到 {s.weekLate} 次</span>
-                  </div>
-                  <div className="flex gap-2">
+                  <div className="flex items-center gap-2">
                     {hasShield && (
                       <button
-                        onClick={() => handleUseShieldForRun(s)}
-                        className="flex-1 py-1.5 px-2.5 rounded-xl bg-[#5C7488] hover:bg-[#4A6072] text-white font-black text-xs shadow-sm transition"
+                        onClick={() => handleAdminUseShield(s)}
+                        className="flex-1 py-2 px-2.5 rounded-xl bg-[#5C7488] hover:bg-[#4A6072] text-white font-black text-xs shadow-sm transition"
                       >
                         🛡️ 使用 1 張盾牌
                       </button>
                     )}
                     <button
                       onClick={() => handleClearRun(s)}
-                      className="flex-1 py-1.5 px-2.5 rounded-xl bg-[#738A75] hover:bg-[#5F7561] text-white font-black text-xs shadow-sm transition"
+                      className="flex-1 py-2 px-2.5 rounded-xl bg-[#738A75] hover:bg-[#5F7561] text-white font-black text-xs shadow-sm transition"
                     >
                       ✅ 已跑完
                     </button>
@@ -2448,104 +2806,113 @@ function AttendanceAdminReport({
         )}
       </div>
 
-      {/* 分天「請幫老師轉達」備忘錄管理與週記錄檢核 */}
-      <div className="bg-white rounded-3xl p-5 border-2 border-[#DBD2C9] shadow-sm space-y-4">
-        <form onSubmit={handleSaveAdminMemo} className="space-y-3">
+      {/* 2. 分天「請幫老師轉達」遠端備忘錄 ＋ 每週紀錄檢核 */}
+      <div className="bg-white rounded-3xl p-5 border-2 border-[#C09D9B] shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-base font-black text-slate-800 flex items-center gap-2">
+              📢 「請幫老師轉達」每日分天備忘錄（共已記錄 {memoHistoryList.length} 天）
+            </h3>
+            <p className="text-xs font-bold text-slate-400">
+              依日期獨立儲存，教室大屏切換到該日就會直接展開顯示；下方可檢視本週哪幾天已有打備忘錄。
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-xs font-black text-slate-500">本週紀錄：</span>
+            {weekdaysMonToFri.map((d, idx) => {
+              const hasMemo = Boolean(dailyMemos[d]?.text || (d === todayStr && attendanceData?.teacherMemo?.text));
+              const isSelected = d === memoDate;
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setMemoDate(d)}
+                  title={`${d}：${hasMemo ? '已打備忘錄' : '尚未填寫'}`}
+                  className={`px-2 py-1 rounded-lg text-xs font-black border transition ${
+                    hasMemo
+                      ? 'bg-[#738A75] text-white border-[#738A75]'
+                      : 'bg-slate-50 text-slate-400 border-slate-200 hover:border-slate-400'
+                  } ${isSelected ? 'ring-2 ring-offset-1 ring-[#976666]' : ''}`}
+                >
+                  週{WEEKDAY_LABELS[idx]} {hasMemo ? '✅' : '⚪'}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <form onSubmit={handleSaveAdminMemo} className="space-y-2.5 bg-slate-50 p-3.5 rounded-2xl border border-slate-200">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-base font-black text-slate-800 flex items-center gap-2">
-                📢 「請幫老師轉達」分天備忘錄管理
-              </h3>
-              <p className="text-xs font-bold text-slate-400">
-                依日期分開儲存，儲存後教室大屏切換到該日即直接展開顯示！
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-black text-slate-700">📅 選擇日期：</span>
               <input
                 type="date"
-                value={memoDateInput}
-                onChange={e => setMemoDateInput(e.target.value)}
-                className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-black text-indigo-700 outline-none"
+                value={memoDate}
+                onChange={e => setMemoDate(e.target.value)}
+                className="bg-white border border-slate-300 rounded-xl px-3 py-1 text-xs font-black text-indigo-700 outline-none"
               />
+              {dailyMemos[memoDate]?.updatedAt && (
+                <span className="text-[11px] font-bold text-slate-400">上次儲存：{dailyMemos[memoDate].updatedAt}</span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
               {memoText && (
                 <button
                   type="button"
                   onClick={() => {
                     setMemoText('');
-                    const nextDailyMemos = { ...dailyMemos };
-                    delete nextDailyMemos[memoDateInput];
-                    const nextPayload = { ...attendanceData, dailyMemos: nextDailyMemos };
-                    if (memoDateInput === todayStr) nextPayload.teacherMemo = { text: '', updatedAt: '' };
+                    const nextDaily = { ...dailyMemos };
+                    delete nextDaily[memoDate];
+                    const nextPayload = { ...attendanceData, dailyMemos: nextDaily };
+                    if (memoDate === todayStr) nextPayload.teacherMemo = { text: '', updatedAt: '' };
                     onUpdateAttendance(nextPayload);
-                    showToast(`🗑️ 已清空【${memoDateInput}】轉達備忘錄`);
+                    showToast(`🗑️ 已清空【${memoDate}】備忘錄`);
                   }}
                   className="px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 font-bold text-xs"
                 >
-                  清空該日
+                  清空此日
                 </button>
               )}
               <button type="submit" className="px-4 py-1.5 rounded-xl bg-[#976666] hover:bg-[#7F5252] text-white font-black text-xs shadow-sm">
-                儲存【{memoDateInput}】備忘錄
+                儲存【{memoDate}】備忘錄
               </button>
             </div>
           </div>
-
           <textarea
             rows="3"
             value={memoText}
             onChange={e => setMemoText(e.target.value)}
-            placeholder={`輸入 ${memoDateInput} 要交代學生做的事情（例如：早自習先寫數學習作、考卷交給小老師、老師開會完會進教室...）`}
-            className="w-full bg-slate-50 border border-slate-200 rounded-2xl p-3 text-sm font-bold outline-none focus:border-[#976666]"
+            placeholder={`輸入 ${memoDate} 要交代學生做的事情（儲存後該日教室大屏會直接展開顯示）...`}
+            className="w-full bg-white border border-slate-200 rounded-2xl p-3 text-sm font-bold outline-none focus:border-[#976666]"
           />
         </form>
 
-        {/* 本週備忘錄狀態燈號 ＋ 歷史清單 */}
-        <div className="pt-3 border-t border-slate-100 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-black text-slate-600">🗓️ 本週備忘錄記錄燈號（點擊日期可切換編輯）：</span>
-            <div className="flex flex-wrap gap-1.5">
-              {weekdaysMonToFri.map((d, idx) => {
-                const hasMemo = Boolean(dailyMemos[d]?.text || (d === todayStr && attendanceData?.teacherMemo?.text));
-                return (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => setMemoDateInput(d)}
-                    className={`px-2.5 py-1 rounded-xl text-xs font-black border transition ${
-                      memoDateInput === d
-                        ? 'border-indigo-600 bg-indigo-50 text-indigo-800'
-                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    週{WEEKDAY_LABELS[idx]} ({d.slice(5)}) {hasMemo ? '✅' : '⚪'}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {recordedMemosList.length > 0 && (
-            <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
-              <div className="text-xs font-black text-slate-500">🗂️ 已記錄的每日備忘錄清單（共 {recordedMemosList.length} 天）：</div>
-              {recordedMemosList.map(([d, obj]) => (
-                <div
+        {memoHistoryList.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="text-xs font-black text-slate-600">🗂️ 已記錄的每日備忘錄清單（點擊可檢視／修改）：</div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-44 overflow-y-auto pr-1">
+              {memoHistoryList.map(([d, item]) => (
+                <button
                   key={d}
-                  onClick={() => setMemoDateInput(d)}
-                  className="p-2.5 rounded-xl bg-slate-50 hover:bg-indigo-50/40 border border-slate-200 cursor-pointer flex items-start justify-between gap-3 text-xs"
+                  type="button"
+                  onClick={() => setMemoDate(d)}
+                  className={`text-left p-2.5 rounded-xl border transition ${
+                    d === memoDate ? 'bg-[#F5ECEC] border-[#976666]' : 'bg-white border-slate-200 hover:border-slate-300'
+                  }`}
                 >
-                  <div className="min-w-0">
-                    <span className="font-black text-[#835555] mr-2">📅 {d}</span>
-                    <span className="font-bold text-slate-700 whitespace-pre-wrap">{obj.text}</span>
+                  <div className="flex items-center justify-between text-[11px] font-black text-[#835555] mb-0.5">
+                    <span>📅 {d}</span>
+                    {item.updatedAt && <span className="text-slate-400 font-bold">{item.updatedAt}</span>}
                   </div>
-                  {obj.updatedAt && <span className="text-[10px] font-bold text-slate-400 shrink-0">{obj.updatedAt}</span>}
-                </div>
+                  <div className="text-xs font-bold text-slate-700 line-clamp-2 whitespace-pre-wrap">{item.text}</div>
+                </button>
               ))}
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
-      {/* 後台待辦收件與聯絡簿未交提醒中心 */}
+      {/* 3. 後台待辦收件與聯絡簿未交提醒中心 */}
       <div className="bg-white rounded-3xl p-5 border-2 border-[#C7B9A9] shadow-sm space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -2637,9 +3004,10 @@ function AttendanceAdminReport({
         )}
       </div>
 
+      {/* 4. 統計指標卡片 */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div className="bg-white rounded-3xl p-4 border-2 border-orange-200 shadow-sm">
-          <div className="text-xs font-black text-orange-600">🏃 待多運動人次</div>
+          <div className="text-xs font-black text-orange-600">🏃 需要多動動</div>
           <div className="text-3xl font-black text-slate-800 mt-1">{totalPendingRuns} <span className="text-sm font-bold text-slate-400">次（{runnersList.length} 人）</span></div>
         </div>
         <div className="bg-white rounded-3xl p-4 border-2 border-rose-200 shadow-sm">
@@ -2656,6 +3024,7 @@ function AttendanceAdminReport({
         </div>
       </div>
 
+      {/* 5. 全班累積總表 / 每日歷史紀錄 */}
       <div className="bg-white rounded-3xl shadow-sm border border-slate-200/80 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="inline-flex bg-slate-100 p-1 rounded-2xl">
@@ -2693,7 +3062,7 @@ function AttendanceAdminReport({
                   <th className="p-3 text-center">本週遲到</th>
                   <th className="p-3 text-center">本月遲到</th>
                   <th className="p-3 text-center">目前累積</th>
-                  <th className="p-3 text-center">多運動時間</th>
+                  <th className="p-3 text-center">多運動 (操作盾牌)</th>
                   <th className="p-3 text-center">連續準時</th>
                   <th className="p-3 text-center">榮譽盾牌</th>
                   <th className="p-3 text-center">本週/累計聯絡簿未交</th>
@@ -2718,7 +3087,7 @@ function AttendanceAdminReport({
                     </td>
                     <td className="p-3 text-center">
                       {s.runCount > 0 ? (
-                        <button onClick={() => handleClearRun(s)} title="點擊核銷 1 次" className="px-2.5 py-1 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-black shadow-sm">
+                        <button onClick={() => setAdminExerciseStu(s)} title="點擊使用盾牌少跑或核銷完成" className="px-2.5 py-1 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-black shadow-sm">
                           🏃 {getExerciseLabel(s)}{s.runCount > 1 ? ` ×${s.runCount}` : ''}
                         </button>
                       ) : <span className="text-slate-300">-</span>}
@@ -2732,7 +3101,7 @@ function AttendanceAdminReport({
                         <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-xs font-black">📓 {s.weekContact} / {s.totalContact}</span>
                       ) : <span className="text-slate-300">0</span>}
                     </td>
-                    <td className="p-3 text-center text-xs">
+                    <td className="p-3 text-center">
                       <span className="text-violet-600">{s.totalLeave || 0}</span>
                       <span className="text-slate-300 mx-1">/</span>
                       <span className={s.totalTruant > 0 ? 'text-[#8C533E] font-black' : 'text-slate-400'}>{s.totalTruant || 0}</span>
@@ -2762,7 +3131,7 @@ function AttendanceAdminReport({
                       <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-[#EEF2EE] text-[#4F6151]">🌿 免收聯絡簿</span>
                     )}
                     {day.memoText && (
-                      <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-[#F5ECEC] text-[#835555]">📢 已記備忘錄</span>
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-[#F5ECEC] text-[#835555]">📢 已留備忘錄</span>
                     )}
                   </div>
                   <button onClick={() => handleDeleteDayRecord(day.dateKey)} className="text-xs font-bold text-slate-400 hover:text-rose-600 flex items-center gap-1">
@@ -2770,24 +3139,22 @@ function AttendanceAdminReport({
                   </button>
                 </div>
                 {day.memoText && (
-                  <div className="bg-[#FAF8F5] border border-[#C09D9B] rounded-xl p-2.5 text-xs font-bold text-[#3F454A] whitespace-pre-wrap">
+                  <div className="bg-[#FAF8F5] border border-[#C09D9B] rounded-xl px-3 py-2 text-xs font-bold text-[#4A5056] whitespace-pre-wrap">
                     📢 轉達備忘錄：{day.memoText}
                   </div>
                 )}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs font-bold">
                   <div className="bg-white p-2.5 rounded-xl border border-rose-100">
                     <div className="text-rose-600 font-black mb-1">⏰ 遲到 ({day.lates.length})</div>
-                    <div className="text-slate-700">{day.lates.length > 0 ? day.lates.join('、') : '全員準時 🎉'}</div>
+                    <div className="text-slate-700">{day.lates.length > 0 ? day.lates.map(l => `${l.label}${l.time ? `(${l.time}到)` : '(未登記到校)'}`).join('、') : '全員準時 🎉'}</div>
                   </div>
                   <div className="bg-white p-2.5 rounded-xl border border-violet-100">
                     <div className="text-violet-600 font-black mb-1">🏥 請假 / 🚨 曠課 ({day.leaves.length + day.truants.length})</div>
                     <div className="text-slate-700">
-                      {day.leaves.length === 0 && day.truants.length === 0
-                        ? '無'
-                        : [
-                            day.leaves.length > 0 ? `請假：${day.leaves.join('、')}` : '',
-                            day.truants.length > 0 ? `曠課：${day.truants.join('、')}` : ''
-                          ].filter(Boolean).join(' ｜ ')}
+                      {day.leaves.length === 0 && day.truants.length === 0 ? '無' : [
+                        ...day.leaves.map(n => `請假:${n}`),
+                        ...day.truants.map(n => `曠課:${n}`)
+                      ].join('、')}
                     </div>
                   </div>
                   <div className="bg-white p-2.5 rounded-xl border border-amber-100">
@@ -2800,6 +3167,51 @@ function AttendanceAdminReport({
           </div>
         )}
       </div>
+
+      {/* 後台表格點擊多運動彈窗 */}
+      {adminExerciseStu && (() => {
+        const liveStu = studentSummaries.find(x => x.number === adminExerciseStu.number) || adminExerciseStu;
+        return (
+          <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-3xl p-6 w-full max-w-sm shadow-2xl space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-lg font-black text-slate-800">🏃 {liveStu.number}號 {liveStu.name}</h3>
+                <button type="button" onClick={() => setAdminExerciseStu(null)} className="p-1 text-slate-400 hover:text-slate-600"><X className="w-5 h-5" /></button>
+              </div>
+              <div className="bg-slate-50 rounded-2xl p-3.5 border border-slate-200 flex items-center justify-around text-center">
+                <div>
+                  <div className="text-[11px] font-bold text-slate-500">目前標準 / 次數</div>
+                  <div className="text-lg font-black text-[#976666]">{getExerciseLabel(liveStu)}（共 {liveStu.runCount} 次）</div>
+                </div>
+                <div className="w-px h-8 bg-slate-200" />
+                <div>
+                  <div className="text-[11px] font-bold text-slate-500">持有盾牌</div>
+                  <div className="text-lg font-black text-[#5C7488]">🛡️ ×{liveStu.shields} 張</div>
+                </div>
+              </div>
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  disabled={liveStu.shields <= 0}
+                  onClick={() => handleAdminUseShield(liveStu)}
+                  className={`w-full py-3 rounded-xl font-black text-sm flex items-center justify-center gap-1.5 shadow-sm transition ${
+                    liveStu.shields > 0 ? 'bg-[#5C7488] hover:bg-[#4A6072] text-white' : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                  }`}
+                >
+                  🛡️ 使用 1 張盾牌（少跑 1 圈/1 分鐘）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { handleClearRun(liveStu); setAdminExerciseStu(null); }}
+                  className="w-full py-3 rounded-xl bg-[#738A75] hover:bg-[#5F7561] text-white font-black text-sm flex items-center justify-center gap-1.5 shadow-sm transition"
+                >
+                  ✅ 已跑完（消除 1 次）
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
@@ -3764,6 +4176,7 @@ export default function App() {
         .morandi-theme .border-slate-200\\/80 { border-color: #DBD2C9; }
         .morandi-theme .border-slate-300 { border-color: #BEBEBE; }
 
+        /* 主色系 */
         .morandi-theme .bg-indigo-600 { background-color: #7A848D; }
         .morandi-theme .hover\\:bg-indigo-700:hover { background-color: #67717A; }
         .morandi-theme .bg-indigo-50,
@@ -3781,6 +4194,7 @@ export default function App() {
         .morandi-theme .border-indigo-600 { border-color: #7A848D; }
         .morandi-theme .border-l-indigo-500 { border-left-color: #7A848D; }
 
+        /* 霧藍 / 男生色系 */
         .morandi-theme .bg-sky-50,
         .morandi-theme .bg-sky-50\\/50 { background-color: #EDF0F2; }
         .morandi-theme .bg-sky-100 { background-color: #DFE4E8; }
@@ -3791,6 +4205,7 @@ export default function App() {
         .morandi-theme .border-sky-300,
         .morandi-theme .border-sky-400 { border-color: #999EA2; }
 
+        /* 乾燥玫瑰粉 / 女生色系 */
         .morandi-theme .bg-pink-50,
         .morandi-theme .bg-pink-50\\/50 { background-color: #F6EFEF; }
         .morandi-theme .bg-pink-100 { background-color: #ECDFDE; }
@@ -3800,6 +4215,7 @@ export default function App() {
         .morandi-theme .border-pink-300,
         .morandi-theme .border-pink-400 { border-color: #C09D9B; }
 
+        /* 莫蘭迪磚紅 / 遲到與警示色系 */
         .morandi-theme .bg-rose-50,
         .morandi-theme .bg-rose-50\\/50,
         .morandi-theme .bg-rose-50\\/70 { background-color: #F5ECEC; }
@@ -3825,6 +4241,7 @@ export default function App() {
         .morandi-theme .border-orange-200,
         .morandi-theme .border-orange-300 { border-color: #C09D9B; }
 
+        /* 莫蘭迪鼠尾草綠 / 成功與掃地色系 */
         .morandi-theme .bg-emerald-50,
         .morandi-theme .bg-emerald-50\\/60,
         .morandi-theme .bg-emerald-50\\/70,
@@ -3846,6 +4263,7 @@ export default function App() {
         .morandi-theme .border-emerald-500,
         .morandi-theme .border-teal-500 { border-color: #A9B7AA; }
 
+        /* 莫蘭迪燕麥米 / 聯絡簿與提醒色系 */
         .morandi-theme .bg-amber-50,
         .morandi-theme .bg-amber-50\\/30 { background-color: #F4EFE8; }
         .morandi-theme .bg-amber-100 { background-color: #E7DFD5; }
@@ -3858,6 +4276,7 @@ export default function App() {
         .morandi-theme .border-amber-300,
         .morandi-theme .border-amber-400 { border-color: #C7B9A9; }
 
+        /* 莫蘭迪薰衣草灰 / 請假與排斥色系 */
         .morandi-theme .bg-violet-50,
         .morandi-theme .bg-purple-50 { background-color: #EFEFF2; }
         .morandi-theme .bg-purple-600 { background-color: #93939B; }
@@ -4187,7 +4606,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="w-full px-4 sm:px-6 py-4">
+      <main className="w-full px-4 sm:px-6 py-5">
         {/* ================= 1. 早自習點名 ================= */}
         {activeTab === 'attendance' && (
           <AttendanceBoard
