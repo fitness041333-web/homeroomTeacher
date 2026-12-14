@@ -4,8 +4,8 @@ import { getAuth, signInAnonymously } from 'firebase/auth';
 import { getFirestore, doc, setDoc, getDoc, getDocs, deleteDoc, collection, onSnapshot } from 'firebase/firestore';
 import {
   Clock, Users, Grid, Briefcase, ClipboardList, Printer, Plus, Trash2, Edit3,
-  Check, X, AlertTriangle, Download, Save, Lock, Unlock, RefreshCw,
-  Upload, ArrowUpDown, BookX, Sparkles, Shield, Calendar,
+  X, AlertTriangle, Download, Save, Lock, Unlock, RefreshCw,
+  Upload, ArrowUpDown, Sparkles, Shield, Calendar,
   RotateCcw, UserPlus, KeyRound, Database, Pin, BarChart3, Settings, CheckSquare,
   Bell, MessageSquare, Copy
 } from 'lucide-react';
@@ -159,6 +159,12 @@ const getWeekDates = (dateStr) => {
   });
 };
 
+const getExerciseLabel = (st) => {
+  const discount = Math.min(2, Math.max(0, Number(st?.shieldDiscount) || 0));
+  const laps = Math.max(1, 3 - discount);
+  return `N+${laps}`;
+};
+
 const downloadCSV = (filename, headers, rows) => {
   const escapeCell = (c) => `"${String(c ?? '').replace(/"/g, '""')}"`;
   const csv = '\uFEFF' + [headers, ...rows].map(r => r.map(escapeCell).join(',')).join('\n');
@@ -299,7 +305,7 @@ function AttendanceBoard({
 }) {
   const [now, setNow] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState(getTodayStr());
-  const [mode, setMode] = useState('late'); // 'late' | 'leave' | 'contact' | 'collect'
+  const [mode, setMode] = useState('late'); // 'late' | 'leave' | 'truant' | 'contact' | 'collect'
   const [isTeacherView, setIsTeacherView] = useState(true);
   const [editingStudent, setEditingStudent] = useState(null);
   const [popEffects, setPopEffects] = useState({});
@@ -313,9 +319,18 @@ function AttendanceBoard({
   // 學生自助遲到報到確認彈窗（鎖定模式下點座位觸發，防路過誤觸）
   const [studentSelfLateTarget, setStudentSelfLateTarget] = useState(null);
 
-  // 「請幫老師轉達」備忘錄彈窗與編輯狀態
-  const [showMemoModal, setShowMemoModal] = useState(false);
+  // 遲到學生二次點擊後續處理彈窗（登記到校時間 / 改請假 / 改曠課 / 恢復準時）
+  const [lateFollowUpTarget, setLateFollowUpTarget] = useState(null);
+
+  // 多運動＆盾牌折抵互動彈窗（A + B 方案）
+  const [exerciseTargetStudent, setExerciseTargetStudent] = useState(null);
+
+  // 上課時直接點擊盾牌使用／註記彈窗
+  const [shieldTargetStudent, setShieldTargetStudent] = useState(null);
+
+  // 「請幫老師轉達」分天備忘錄編輯彈窗狀態（內容直接顯示於看板上）
   const [showEditMemoModal, setShowEditMemoModal] = useState(false);
+  const [memoEditDate, setMemoEditDate] = useState(getTodayStr());
   const [memoDraft, setMemoDraft] = useState('');
 
   // 收件追蹤狀態
@@ -333,7 +348,8 @@ function AttendanceBoard({
 
   const records = attendanceData?.records || {};
   const stats = attendanceData?.stats || {};
-  const teacherMemo = attendanceData?.teacherMemo || { text: '', updatedAt: '' };
+  const dailyMemos = attendanceData?.dailyMemos || {};
+  const currentMemoObj = dailyMemos[selectedDate] || (selectedDate === getTodayStr() && attendanceData?.teacherMemo?.text ? attendanceData.teacherMemo : { text: '', updatedAt: '' });
   const collections = Array.isArray(attendanceData?.collections) ? attendanceData.collections : [];
   const activeCollections = useMemo(() => collections.filter(c => !c.archived), [collections]);
   const activeCollection = useMemo(
@@ -371,6 +387,7 @@ function AttendanceBoard({
     runCount: 0,
     streak: 0,
     shields: 0,
+    shieldDiscount: 0,
     ...(stats[stuKey] || {})
   });
 
@@ -406,7 +423,7 @@ function AttendanceBoard({
     const nextStudents = { ...(todayRecord.students || {}) };
     students.forEach(s => {
       const key = String(s.number);
-      const prev = nextStudents[key] || { status: 'ontime', time: '', contactBookSubmitted: false };
+      const prev = nextStudents[key] || { status: 'ontime', contactBookSubmitted: false };
       nextStudents[key] = { ...prev, contactBookSubmitted: submitted, contactBookMissing: !submitted };
     });
     onUpdateAttendance({
@@ -438,51 +455,111 @@ function AttendanceBoard({
     showToast(`📋 已新增收件項目「${title}」，點選座位即可登記已繳交`);
   };
 
-  // 儲存老師交代事項（手機輸入後即時同步到教室大屏）
+  const handleOpenEditMemo = (targetDate = selectedDate) => {
+    const existing = dailyMemos[targetDate]?.text || (targetDate === getTodayStr() ? attendanceData?.teacherMemo?.text || '' : '');
+    setMemoEditDate(targetDate);
+    setMemoDraft(existing);
+    setShowEditMemoModal(true);
+  };
+
   const handleSaveTeacherMemo = (e) => {
     e.preventDefault();
     const text = memoDraft.trim();
     const updatedAt = text
       ? `${new Date().toLocaleDateString('zh-TW')} ${timeHM}`
       : '';
-    onUpdateAttendance({
+    const nextDailyMemos = { ...dailyMemos };
+    if (text) {
+      nextDailyMemos[memoEditDate] = { text, updatedAt };
+    } else {
+      delete nextDailyMemos[memoEditDate];
+    }
+    const nextPayload = {
       ...attendanceData,
-      teacherMemo: { text, updatedAt }
-    });
+      dailyMemos: nextDailyMemos
+    };
+    if (memoEditDate === getTodayStr()) {
+      nextPayload.teacherMemo = { text, updatedAt };
+    }
+    onUpdateAttendance(nextPayload);
     setShowEditMemoModal(false);
-    showToast(text ? '📢 已更新「請幫老師轉達」交代事項，教室大屏將同步顯示！' : '🗑️ 已清空老師交代事項');
+    showToast(text ? `📢 已儲存【${memoEditDate}】轉達備忘錄並同步大屏！` : `🗑️ 已清空【${memoEditDate}】轉達備忘錄`);
   };
 
-  // 學生自助確認遲到報到（僅能登記遲到，無法自行取消）
+  // 學生自助確認遲到報到（鎖定模式下登記遲到與抵達時間，無法自行取消）
   const handleConfirmStudentSelfLate = () => {
     if (!studentSelfLateTarget) return;
     const stu = studentSelfLateTarget;
     const key = String(stu.number);
     const currentDayStudents = { ...(todayRecord.students || {}) };
-    const prev = currentDayStudents[key] || { status: 'ontime', time: '', contactBookSubmitted: false };
+    const prev = currentDayStudents[key] || { status: 'ontime', contactBookSubmitted: false };
     currentDayStudents[key] = { ...prev, status: 'late', time: timeHM };
     onUpdateAttendance({
       ...attendanceData,
       records: { ...records, [selectedDate]: { ...todayRecord, students: currentDayStudents } }
     });
-    triggerPop(key, `⏰ ${timeHM} 已報到`, 'rose');
-    showToast(`⏰ ${stu.number}號 ${stu.name} 已登記遲到（${timeHM}）`);
+    triggerPop(key, `⏰ ${timeHM} 已到校`, 'rose');
+    showToast(`⏰ ${stu.number}號 ${stu.name} 已登記遲到（${timeHM} 到校）`);
     setStudentSelfLateTarget(null);
+  };
+
+  // 老師針對已標記「遲到」的學生再次點擊後的處理（登記到校時間 / 改請假 / 改曠課 / 恢復準時）
+  const handleLateFollowUpAction = (actionType) => {
+    if (!lateFollowUpTarget) return;
+    const { student, customTime } = lateFollowUpTarget;
+    const key = String(student.number);
+    const currentDayStudents = { ...(todayRecord.students || {}) };
+    const prev = currentDayStudents[key] || { status: 'late', contactBookSubmitted: false };
+    const next = { ...prev };
+
+    if (actionType === 'arrived') {
+      const arrivedTime = (customTime || timeHM).trim();
+      next.status = 'late';
+      next.time = arrivedTime;
+      triggerPop(key, `✅ ${arrivedTime} 已到校`, 'emerald');
+      showToast(`✅ 已登記 ${student.number}號 ${student.name} 於 ${arrivedTime} 到校`);
+    } else if (actionType === 'leave') {
+      next.status = 'leave';
+      next.time = '';
+      triggerPop(key, '🏥 請假(有告知)', 'violet');
+      showToast(`🏥 已將 ${student.number}號 ${student.name} 改為請假（有告知）`);
+    } else if (actionType === 'truant') {
+      next.status = 'truant';
+      next.time = '';
+      triggerPop(key, '🚨 曠課(未告知)', 'truant');
+      showToast(`🚨 已將 ${student.number}號 ${student.name} 改為曠課（未告知）`);
+    } else if (actionType === 'ontime') {
+      next.status = 'ontime';
+      next.time = '';
+      triggerPop(key, '✨ 恢復準時！', 'emerald');
+      showToast(`✨ 已將 ${student.number}號 ${student.name} 恢復為準時`);
+    }
+
+    currentDayStudents[key] = next;
+    onUpdateAttendance({
+      ...attendanceData,
+      records: { ...records, [selectedDate]: { ...todayRecord, students: currentDayStudents } }
+    });
+    setLateFollowUpTarget(null);
   };
 
   const handleSeatClick = (student) => {
     if (!student) return;
     const key = String(student.number);
 
-    // 鎖定模式（學生大屏）：僅開放「自己點遲到報到」，不可取消或修改其他狀態
+    // 鎖定模式（學生大屏）：開放「自己點遲到報到」或補登到校時間，不可取消或修改其他狀態
     if (isScreenLocked) {
-      const prev = todayRecord.students?.[key] || { status: 'ontime', time: '' };
+      const prev = todayRecord.students?.[key] || { status: 'ontime' };
       if (prev.status === 'late') {
-        showToast(`⏰ ${student.number}號 ${student.name} 已登記遲到（${prev.time || '已記時'}），如需修改請找老師解鎖`);
+        if (!prev.time) {
+          setStudentSelfLateTarget(student);
+          return;
+        }
+        showToast(`⏰ ${student.number}號 ${student.name} 已登記遲到（${prev.time} 到校），如需修改請找老師解鎖`);
         return;
       }
-      if (prev.status === 'leave') {
-        showToast(`🏥 ${student.number}號 ${student.name} 目前為請假狀態，如需更改請找老師`);
+      if (prev.status === 'leave' || prev.status === 'truant') {
+        showToast(`${prev.status === 'truant' ? '🚨' : '🏥'} ${student.number}號 ${student.name} 目前為${prev.status === 'truant' ? '曠課' : '請假'}狀態，如需更改請找老師`);
         return;
       }
       setStudentSelfLateTarget(student);
@@ -506,27 +583,37 @@ function AttendanceBoard({
     }
 
     const currentDayStudents = { ...(todayRecord.students || {}) };
-    const prev = currentDayStudents[key] || { status: 'ontime', time: '', contactBookSubmitted: false };
-    const next = { ...prev };
+    const prev = currentDayStudents[key] || { status: 'ontime', contactBookSubmitted: false };
+    const next = { ...prev, time: prev.time || '' };
 
     if (mode === 'late') {
       if (prev.status === 'late') {
-        next.status = 'ontime';
-        next.time = '';
-        triggerPop(key, '✨ 恢復準時！', 'emerald');
+        setLateFollowUpTarget({ student, customTime: prev.time || timeHM });
+        return;
       } else {
         next.status = 'late';
-        next.time = timeHM;
-        triggerPop(key, `⏰ ${timeHM} 遲到囉`, 'rose');
+        next.time = '';
+        triggerPop(key, '⏳ 登記遲到(未到校)', 'rose');
       }
     } else if (mode === 'leave') {
       if (prev.status === 'leave') {
         next.status = 'ontime';
+        next.time = '';
         triggerPop(key, '✨ 取消請假', 'emerald');
       } else {
         next.status = 'leave';
         next.time = '';
-        triggerPop(key, '🏥 好好休息~', 'violet');
+        triggerPop(key, '🏥 請假(有告知)', 'violet');
+      }
+    } else if (mode === 'truant') {
+      if (prev.status === 'truant') {
+        next.status = 'ontime';
+        next.time = '';
+        triggerPop(key, '✨ 取消曠課', 'emerald');
+      } else {
+        next.status = 'truant';
+        next.time = '';
+        triggerPop(key, '🚨 曠課(未告知)', 'truant');
       }
     } else if (mode === 'contact') {
       if (todayRecord.noContactBook) {
@@ -562,17 +649,19 @@ function AttendanceBoard({
       const st = getStat(key);
 
       if (rec.status === 'leave') {
+        // 請假(有告知)：保留連續準時天數
+        newStats[key] = st;
+      } else if (rec.status === 'truant') {
+        // 曠課(未告知)：連續準時歸零
+        st.streak = 0;
         newStats[key] = st;
       } else if (rec.status === 'late') {
+        // 遲到結算不自動扣盾牌，累計滿 2 次產生 1 次多運動時間
         st.streak = 0;
-        if (st.shields > 0) {
-          st.shields -= 1;
-        } else {
-          st.accumulatedLate += 1;
-          if (st.accumulatedLate >= 2) {
-            st.accumulatedLate -= 2;
-            st.runCount += 1;
-          }
+        st.accumulatedLate += 1;
+        if (st.accumulatedLate >= 2) {
+          st.accumulatedLate -= 2;
+          st.runCount += 1;
         }
         newStats[key] = st;
       } else {
@@ -619,25 +708,79 @@ function AttendanceBoard({
     });
   };
 
-  const handleCompleteRun = (e, student) => {
-    e.stopPropagation();
-    if (isScreenLocked) return;
+  // A + B 方案：使用 1 張盾牌少跑 1 圈/1 分鐘
+  const handleUseShieldForExercise = (student) => {
+    if (!student || isScreenLocked) return;
     const key = String(student.number);
     const st = getStat(key);
     if (st.runCount <= 0) return;
-    openConfirm(`確定 ${student.number}號 ${student.name} 已完成 1 趟「🏃 N+3」跑操場嗎？`, () => {
+    if (st.shields <= 0) {
+      showToast(`⚠️ ${student.number}號 ${student.name} 目前沒有 🛡️ 盾牌喔！`);
+      return;
+    }
+    const nextShields = st.shields - 1;
+    const nextDiscount = (Number(st.shieldDiscount) || 0) + 1;
+    if (nextDiscount >= 3) {
+      const nextRunCount = Math.max(0, st.runCount - 1);
       onUpdateAttendance({
         ...attendanceData,
-        stats: { ...stats, [key]: { ...st, runCount: st.runCount - 1 } }
+        stats: { ...stats, [key]: { ...st, shields: nextShields, runCount: nextRunCount, shieldDiscount: 0 } }
       });
-      showToast(`✅ 已核銷 ${student.number}號 ${student.name} 的 1 趟 N+3！`);
-    });
+      triggerPop(key, '🛡️ 全數折抵免跑！', 'emerald');
+      showToast(`🛡️ ${student.number}號 ${student.name} 已使用 3 張盾牌全數折抵 1 次多運動時間！`);
+      if (nextRunCount <= 0) setExerciseTargetStudent(null);
+    } else {
+      const nextLabel = `N+${3 - nextDiscount}`;
+      onUpdateAttendance({
+        ...attendanceData,
+        stats: { ...stats, [key]: { ...st, shields: nextShields, shieldDiscount: nextDiscount } }
+      });
+      triggerPop(key, `🛡️ 少跑1圈 → ${nextLabel}`, 'indigo');
+      showToast(`🛡️ ${student.number}號 ${student.name} 使用 1 張盾牌，本次少跑 1 圈/分（目前為 ${nextLabel}）`);
+    }
   };
 
-  const handleSaveEdit = (e) => {
-    e.preventDefault();
-    if (!editingStudent || isScreenLocked) return;
-    const { key, status, time, contactBookSubmitted, accumulatedLate, runCount, streak, shields } = editingStudent;
+  // A + B 方案：標記已完成 1 次多運動時間
+  const handleCompleteExerciseRun = (student) => {
+    if (!student || isScreenLocked) return;
+    const key = String(student.number);
+    const st = getStat(key);
+    if (st.runCount <= 0) return;
+    const nextRunCount = Math.max(0, st.runCount - 1);
+    onUpdateAttendance({
+      ...attendanceData,
+      stats: { ...stats, [key]: { ...st, runCount: nextRunCount, shieldDiscount: 0 } }
+    });
+    triggerPop(key, '✅ 已完成多運動！', 'emerald');
+    showToast(`✅ 已核銷 ${student.number}號 ${student.name} 的 1 次多運動時間！`);
+    if (nextRunCount <= 0) setExerciseTargetStudent(null);
+  };
+
+  // 上課時直接點擊學生盾牌：登記使用掉 1 張盾牌（少跑步）
+  const handleDirectUseShield = (student) => {
+    if (!student || isScreenLocked) return;
+    const key = String(student.number);
+    const st = getStat(key);
+    if (st.shields <= 0) {
+      showToast(`⚠️ ${student.number}號 ${student.name} 目前沒有 🛡️ 盾牌喔！`);
+      return;
+    }
+
+    const nextShields = st.shields - 1;
+    const prevRec = todayRecord.students?.[key] || { status: 'ontime', time: '', contactBookSubmitted: false };
+    const nextUsedCount = (Number(prevRec.usedShields) || 0) + 1;
+
+    const nextSt = { ...st, shields: nextShields };
+    if (st.runCount > 0) {
+      const nextDiscount = (Number(st.shieldDiscount) || 0) + 1;
+      if (nextDiscount >= 3) {
+        nextSt.runCount = Math.max(0, st.runCount - 1);
+        nextSt.shieldDiscount = 0;
+      } else {
+        nextSt.shieldDiscount = nextDiscount;
+      }
+    }
+
     onUpdateAttendance({
       ...attendanceData,
       records: {
@@ -646,7 +789,72 @@ function AttendanceBoard({
           ...todayRecord,
           students: {
             ...(todayRecord.students || {}),
-            [key]: { status, time, contactBookSubmitted, contactBookMissing: !contactBookSubmitted }
+            [key]: { ...prevRec, usedShields: nextUsedCount }
+          }
+        }
+      },
+      stats: { ...stats, [key]: nextSt }
+    });
+
+    triggerPop(key, '🛡️ 已用 1 張盾牌！', 'indigo');
+    showToast(`🛡️ 已登記 ${student.number}號 ${student.name} 使用掉 1 張盾牌少跑步（剩餘 ${nextShields} 張）`);
+  };
+
+  // 誤按復原：退回今日已使用的 1 張盾牌
+  const handleUndoDirectUseShield = (student) => {
+    if (!student || isScreenLocked) return;
+    const key = String(student.number);
+    const st = getStat(key);
+    const prevRec = todayRecord.students?.[key] || { status: 'ontime', time: '', contactBookSubmitted: false };
+    const prevUsed = Number(prevRec.usedShields) || 0;
+    if (prevUsed <= 0) return;
+
+    const nextShields = st.shields + 1;
+    const nextUsedCount = prevUsed - 1;
+    const nextSt = { ...st, shields: nextShields };
+    if (st.runCount > 0 && (Number(st.shieldDiscount) || 0) > 0) {
+      nextSt.shieldDiscount = Math.max(0, (Number(st.shieldDiscount) || 0) - 1);
+    }
+
+    onUpdateAttendance({
+      ...attendanceData,
+      records: {
+        ...records,
+        [selectedDate]: {
+          ...todayRecord,
+          students: {
+            ...(todayRecord.students || {}),
+            [key]: { ...prevRec, usedShields: nextUsedCount }
+          }
+        }
+      },
+      stats: { ...stats, [key]: nextSt }
+    });
+
+    triggerPop(key, '↩️ 已退回 1 張盾牌', 'amber');
+    showToast(`↩️ 已退回 ${student.number}號 ${student.name} 的 1 張盾牌（目前 ${nextShields} 張）`);
+  };
+
+  const handleSaveEdit = (e) => {
+    e.preventDefault();
+    if (!editingStudent || isScreenLocked) return;
+    const { key, status, time, contactBookSubmitted, accumulatedLate, runCount, streak, shields } = editingStudent;
+    const prevSt = getStat(key);
+    const nextRun = Math.max(0, Number(runCount) || 0);
+    onUpdateAttendance({
+      ...attendanceData,
+      records: {
+        ...records,
+        [selectedDate]: {
+          ...todayRecord,
+          students: {
+            ...(todayRecord.students || {}),
+            [key]: {
+              status,
+              time: status === 'late' ? (time || '') : '',
+              contactBookSubmitted,
+              contactBookMissing: !contactBookSubmitted
+            }
           }
         }
       },
@@ -654,9 +862,10 @@ function AttendanceBoard({
         ...stats,
         [key]: {
           accumulatedLate: Math.max(0, Number(accumulatedLate) || 0),
-          runCount: Math.max(0, Number(runCount) || 0),
+          runCount: nextRun,
           streak: Math.max(0, Math.min(2, Number(streak) || 0)),
-          shields: Math.max(0, Number(shields) || 0)
+          shields: Math.max(0, Number(shields) || 0),
+          shieldDiscount: nextRun > 0 ? (prevSt.shieldDiscount || 0) : 0
         }
       }
     });
@@ -678,17 +887,17 @@ function AttendanceBoard({
   };
 
   const handleExportCSV = () => {
-    const headers = ['座號', '姓名', `${selectedDate}狀態`, '抵達時間', '聯絡簿狀態', '本週遲到', '目前累積遲到', '待跑(N+3)趟數', '連續準時天數', '預存抵銷券'];
+    const headers = ['座號', '姓名', `${selectedDate}狀態`, '到校時間', '聯絡簿狀態', '本週遲到', '目前累積遲到', '多運動次數', '目前圈數標準', '連續準時天數', '預存盾牌'];
     const rows = students.map(s => {
       const key = String(s.number);
       const rec = todayRecord.students?.[key] || { status: 'ontime', time: '', contactBookSubmitted: false };
       const st = getStat(key);
-      const contactLabel = todayRecord.noContactBook ? '今日免收' : rec.status === 'leave' ? '請假' : rec.contactBookSubmitted ? '已繳交' : '未繳交';
+      const contactLabel = todayRecord.noContactBook ? '今日免收' : (rec.status === 'leave' || rec.status === 'truant') ? '缺席' : rec.contactBookSubmitted ? '已繳交' : '未繳交';
+      const statusText = rec.status === 'late' ? '遲到' : rec.status === 'leave' ? '請假(有告知)' : rec.status === 'truant' ? '曠課(未告知)' : '準時';
       return [
-        s.number, s.name,
-        rec.status === 'late' ? '遲到' : rec.status === 'leave' ? '請假' : '準時',
-        rec.time || '', contactLabel,
-        weeklyLateMap[key] || 0, st.accumulatedLate, st.runCount, st.streak, st.shields
+        s.number, s.name, statusText, rec.time || '', contactLabel,
+        weeklyLateMap[key] || 0, st.accumulatedLate, st.runCount,
+        st.runCount > 0 ? getExerciseLabel(st) : '-', st.streak, st.shields
       ];
     });
     downloadCSV(`${classTitle}_早自習點名_${selectedDate}.csv`, headers, rows);
@@ -710,18 +919,47 @@ function AttendanceBoard({
   const dayValues = Object.values(todayRecord.students || {});
   const todayLateCount = dayValues.filter(x => x.status === 'late').length;
   const todayLeaveCount = dayValues.filter(x => x.status === 'leave').length;
+  const todayTruantCount = dayValues.filter(x => x.status === 'truant').length;
+
   const todayLateList = useMemo(() => {
     return students
       .map(s => ({ student: s, rec: todayRecord.students?.[String(s.number)] }))
       .filter(item => item.rec?.status === 'late');
   }, [students, todayRecord]);
+
+  const todayAbsentList = useMemo(() => {
+    return students
+      .map(s => ({ student: s, status: todayRecord.students?.[String(s.number)]?.status }))
+      .filter(item => item.status === 'leave' || item.status === 'truant');
+  }, [students, todayRecord]);
+
   const todayUnsubmittedContactList = useMemo(() => {
     if (todayRecord.noContactBook) return [];
     return students.filter(s => {
       const rec = todayRecord.students?.[String(s.number)];
-      return rec?.status !== 'leave' && !rec?.contactBookSubmitted;
+      return rec?.status !== 'leave' && rec?.status !== 'truant' && !rec?.contactBookSubmitted;
     });
   }, [students, todayRecord]);
+
+  const shieldHoldersList = useMemo(() => {
+    return students
+      .map(s => {
+        const key = String(s.number);
+        const shields = Number(stats[key]?.shields) || 0;
+        const usedToday = Number(todayRecord.students?.[key]?.usedShields) || 0;
+        return { student: s, shields, usedToday };
+      })
+      .filter(item => item.shields > 0 || item.usedToday > 0)
+      .sort((a, b) => (b.shields - a.shields) || (b.usedToday - a.usedToday) || (Number(a.student.number) - Number(b.student.number)));
+  }, [students, stats, todayRecord]);
+
+  const extraExerciseList = useMemo(() => {
+    return students
+      .map(s => ({ student: s, st: getStat(String(s.number)) }))
+      .filter(item => item.st.runCount > 0)
+      .sort((a, b) => (b.st.runCount - a.st.runCount) || (Number(a.student.number) - Number(b.student.number)));
+  }, [students, stats]);
+
   const todayContactUnsubmittedCount = todayUnsubmittedContactList.length;
 
   const handleQuickSubmitContact = (student) => {
@@ -753,10 +991,11 @@ function AttendanceBoard({
     const pop = popEffects[key];
     const isCollected = activeCollection ? ensureArray(activeCollection.submitted).map(String).includes(key) : false;
 
-    // 清晰且不雜亂的莫蘭迪男女區分
     const cardBg =
       rec.status === 'late'
         ? 'bg-[#F5E4E4] border-[#976666] ring-2 ring-[#976666]/40 shadow-sm'
+        : rec.status === 'truant'
+        ? 'bg-[#F3EAE4] border-[#8C533E] ring-1 ring-[#8C533E]/40'
         : rec.status === 'leave'
         ? 'bg-[#E9E9EF] border-[#8E8E98]'
         : isBoy
@@ -769,15 +1008,17 @@ function AttendanceBoard({
 
     const popColor =
       pop?.tone === 'rose' ? 'bg-[#976666] text-white' :
+      pop?.tone === 'truant' ? 'bg-[#8C533E] text-white' :
       pop?.tone === 'amber' ? 'bg-[#DBD2C9] text-[#5C4E42] border border-[#BEBEBE]' :
       pop?.tone === 'violet' ? 'bg-[#93939B] text-white' :
+      pop?.tone === 'indigo' ? 'bg-[#5C7488] text-white' :
       'bg-[#738A75] text-white';
 
     return (
       <div
         key={keyId}
         onClick={() => handleSeatClick(student)}
-        className={`relative p-2.5 rounded-2xl border-2 transition-all duration-150 select-none flex flex-col justify-between min-h-[132px] cursor-pointer active:scale-95 ${cardBg}`}
+        className={`relative p-2 rounded-2xl border-2 transition-all duration-150 select-none flex flex-col justify-between min-h-[112px] cursor-pointer active:scale-95 ${cardBg}`}
       >
         {pop && (
           <div className={`pointer-events-none absolute -top-3 left-1/2 -translate-x-1/2 z-20 px-2.5 py-0.5 rounded-full text-[11px] font-black shadow-lg whitespace-nowrap animate-bounce ${popColor}`}>
@@ -795,51 +1036,56 @@ function AttendanceBoard({
               });
             }}
             title="手動微調"
-            className="absolute top-1.5 right-1.5 p-1 rounded-lg text-[#7A848D]/70 hover:text-[#3F454A] hover:bg-white/70 transition"
+            className="absolute top-1 right-1 p-0.5 rounded-md text-[#7A848D]/70 hover:text-[#3F454A] hover:bg-white/70 transition"
           >
-            <Edit3 className="w-3.5 h-3.5" />
+            <Edit3 className="w-3 h-3" />
           </button>
         )}
 
-        <div className={isScreenLocked ? '' : 'pr-5'}>
-          <div className="flex items-center gap-1.5">
-            <span className={`px-1.5 py-0.5 text-xs font-black rounded-lg ${numBadgeStyle}`}>
+        <div className={isScreenLocked ? '' : 'pr-4'}>
+          <div className="flex items-center gap-1">
+            <span className={`px-1.5 py-0.2 text-[11px] font-black rounded-md shrink-0 ${numBadgeStyle}`}>
               {student.number}
             </span>
-            <span className={`font-black text-sm truncate ${isBoy ? 'text-[#2D3D4A]' : 'text-[#523434]'}`}>
+            <span className={`font-black text-xs sm:text-sm truncate ${isBoy ? 'text-[#2D3D4A]' : 'text-[#523434]'}`}>
               {student.name}
             </span>
           </div>
 
-          <div className="flex flex-wrap gap-1 mt-1.5">
+          <div className="flex flex-wrap gap-1 mt-1">
             {rec.status === 'late' && (
-              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[11px] font-black bg-[#976666] text-white">
-                ⏰ {rec.time || '遲到'}
+              <span className={`inline-flex items-center px-1.5 py-0.2 rounded-full text-[10px] font-black text-white ${rec.time ? 'bg-[#7A848D]' : 'bg-[#976666]'}`}>
+                {rec.time ? `⏰ ${rec.time}到` : '⏳ 遲到(未到)'}
               </span>
             )}
             {rec.status === 'leave' && (
-              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[11px] font-black bg-[#8A8A96] text-white">
+              <span className="inline-flex items-center px-1.5 py-0.2 rounded-full text-[10px] font-black bg-[#8A8A96] text-white">
                 🏥 請假
               </span>
             )}
-            {!todayRecord.noContactBook && rec.status !== 'leave' && (
+            {rec.status === 'truant' && (
+              <span className="inline-flex items-center px-1.5 py-0.2 rounded-full text-[10px] font-black bg-[#8C533E] text-white">
+                🚨 曠課
+              </span>
+            )}
+            {!todayRecord.noContactBook && rec.status !== 'leave' && rec.status !== 'truant' && (
               rec.contactBookSubmitted ? (
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[11px] font-black bg-[#738A75] text-white">
+                <span className="inline-flex items-center px-1.5 py-0.2 rounded-full text-[10px] font-black bg-[#738A75] text-white">
                   📓 已交
                 </span>
               ) : mode === 'contact' ? (
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[11px] font-black bg-white/85 text-[#8A5B5B] border border-[#C09D9B]">
+                <span className="inline-flex items-center px-1.5 py-0.2 rounded-full text-[10px] font-black bg-white/85 text-[#8A5B5B] border border-[#C09D9B]">
                   📓 未交
                 </span>
               ) : null
             )}
             {mode === 'collect' && activeCollection && (
               isCollected ? (
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[11px] font-black bg-[#5C7488] text-white">
+                <span className="inline-flex items-center px-1.5 py-0.2 rounded-full text-[10px] font-black bg-[#5C7488] text-white">
                   ✅ 已收件
                 </span>
               ) : (
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[11px] font-black bg-white/90 text-[#976666] border border-[#976666]/50">
+                <span className="inline-flex items-center px-1.5 py-0.2 rounded-full text-[10px] font-black bg-white/90 text-[#976666] border border-[#976666]/50">
                   ⏳ 未交
                 </span>
               )
@@ -848,8 +1094,8 @@ function AttendanceBoard({
         </div>
 
         {/* 週一到週五到校狀況燈號 */}
-        <div className="mt-2 pt-1.5 border-t border-black/10 space-y-1.5">
-          <div className="grid grid-cols-5 gap-1">
+        <div className="mt-1.5 pt-1 border-t border-black/10 space-y-1">
+          <div className="grid grid-cols-5 gap-0.5">
             {weekdaysMonToFri.map((d, idx) => {
               const dayObj = records[d];
               const stuInfo = dayObj?.students?.[key];
@@ -858,12 +1104,15 @@ function AttendanceBoard({
               );
               let dayStatus = 'none';
               if (stuInfo?.status === 'late') dayStatus = 'late';
+              else if (stuInfo?.status === 'truant') dayStatus = 'truant';
               else if (stuInfo?.status === 'leave') dayStatus = 'leave';
               else if (hasDayActivity) dayStatus = 'ontime';
 
               const pillStyle =
                 dayStatus === 'late'
                   ? 'bg-[#976666] text-white'
+                  : dayStatus === 'truant'
+                  ? 'bg-[#8C533E] text-white'
                   : dayStatus === 'leave'
                   ? 'bg-[#8A8A96] text-white'
                   : dayStatus === 'ontime'
@@ -874,9 +1123,11 @@ function AttendanceBoard({
               const shortDate = d.slice(5).replace('-', '/');
               const statusDesc =
                 dayStatus === 'late'
-                  ? `遲到${stuInfo?.time ? ` (${stuInfo.time})` : ''}`
+                  ? `遲到${stuInfo?.time ? ` (${stuInfo.time}到)` : ' (未登記到校)'}`
+                  : dayStatus === 'truant'
+                  ? '曠課(未告知)'
                   : dayStatus === 'leave'
-                  ? '請假'
+                  ? '請假(有告知)'
                   : dayStatus === 'ontime'
                   ? '準時'
                   : '尚未點名';
@@ -885,7 +1136,7 @@ function AttendanceBoard({
                 <span
                   key={d}
                   title={`週${WEEKDAY_LABELS[idx]} (${shortDate})：${statusDesc}`}
-                  className={`text-center py-0.5 rounded-md text-[10px] font-black leading-tight ${pillStyle} ${
+                  className={`text-center py-0.2 rounded text-[9px] font-black leading-tight ${pillStyle} ${
                     isCurrentSelected ? 'ring-1 ring-offset-1 ring-[#3F454A]/50' : ''
                   }`}
                 >
@@ -895,31 +1146,61 @@ function AttendanceBoard({
             })}
           </div>
 
-          <div className="flex items-center justify-between text-[11px] font-bold text-[#555F67]">
-            <span>本週:{weekLate}</span>
-            <span className={st.accumulatedLate > 0 ? 'text-[#976666] font-black' : 'text-[#7A848D]'}>累積:{st.accumulatedLate}/2</span>
+          <div className="flex items-center justify-between text-[10px] font-bold text-[#555F67]">
+            <span className={weekLate > 0 ? 'px-1.5 rounded bg-[#976666] text-white font-black' : ''}>
+              本週遲到 {weekLate} 次
+            </span>
+            <span className={st.accumulatedLate > 0 ? 'text-[#976666] font-black' : 'text-[#7A848D]'}>
+              累積:{st.accumulatedLate}/2
+            </span>
           </div>
+
           <div className="flex items-center justify-between gap-1 flex-wrap">
-            <span title={`連續準時 ${st.streak}/3 天`} className="text-[11px] font-black text-[#4F6151] bg-white/75 px-1.5 py-0.5 rounded-md tracking-tighter">
+            <span title={`連續準時 ${st.streak}/3 天`} className="text-[10px] font-black text-[#4F6151] bg-white/75 px-1 py-0.2 rounded tracking-tighter">
               {'⭐'.repeat(Math.min(3, st.streak))}{'☆'.repeat(Math.max(0, 3 - st.streak))}
             </span>
             {st.shields > 0 && (
-              <span title="預存抵銷券" className="inline-flex items-center gap-0.5 text-[11px] font-black text-[#4E5A64] bg-white/75 px-1.5 py-0.5 rounded-md">
-                <Shield className="w-3 h-3" />×{st.shields}
-              </span>
-            )}
-            {st.runCount > 0 && (
               isScreenLocked ? (
-                <span className="inline-flex items-center gap-0.5 text-[11px] font-black text-white bg-[#976666] px-1.5 py-0.5 rounded-md">
-                  🏃 N+3{st.runCount > 1 ? ` ×${st.runCount}` : ''}
+                <span title="榮譽盾牌" className="inline-flex items-center gap-0.5 text-[10px] font-black text-[#4E5A64] bg-white/80 px-1 py-0.2 rounded">
+                  <Shield className="w-2.5 h-2.5" />×{st.shields}
                 </span>
               ) : (
                 <button
-                  onClick={(e) => handleCompleteRun(e, student)}
-                  title="點擊核銷已完成 1 趟跑操場"
-                  className="inline-flex items-center gap-0.5 text-[11px] font-black text-white bg-[#976666] hover:bg-[#7F5252] px-1.5 py-0.5 rounded-md shadow-sm transition"
+                  onClick={(e) => { e.stopPropagation(); setShieldTargetStudent(student); }}
+                  title="點擊登記上課使用盾牌（少跑步）"
+                  className="inline-flex items-center gap-0.5 text-[10px] font-black text-[#2D3D4A] bg-white hover:bg-[#5C7488] hover:text-white border border-[#99A8B5] px-1.5 py-0.2 rounded shadow-sm transition"
                 >
-                  🏃 N+3{st.runCount > 1 ? ` ×${st.runCount}` : ''}
+                  <Shield className="w-2.5 h-2.5" />×{st.shields}
+                </button>
+              )
+            )}
+            {(Number(rec.usedShields) || 0) > 0 && (
+              isScreenLocked ? (
+                <span title="今日已使用盾牌少跑步" className="inline-flex items-center text-[10px] font-black text-[#3F5364] bg-[#DFE4E8] px-1 py-0.2 rounded">
+                  ✓已用盾×{rec.usedShields}
+                </span>
+              ) : (
+                <button
+                  onClick={(e) => { e.stopPropagation(); setShieldTargetStudent(student); }}
+                  title="今日已使用盾牌（點擊可檢視或復原）"
+                  className="inline-flex items-center text-[10px] font-black text-[#3F5364] bg-[#DFE4E8] hover:bg-[#CCD2D6] px-1 py-0.2 rounded transition"
+                >
+                  ✓已用盾×{rec.usedShields}
+                </button>
+              )
+            )}
+            {st.runCount > 0 && (
+              isScreenLocked ? (
+                <span className="inline-flex items-center gap-0.5 text-[10px] font-black text-white bg-[#976666] px-1.5 py-0.2 rounded">
+                  🏃 {getExerciseLabel(st)}{st.runCount > 1 ? ` ×${st.runCount}` : ''}
+                </span>
+              ) : (
+                <button
+                  onClick={(e) => { e.stopPropagation(); setExerciseTargetStudent(student); }}
+                  title="點擊使用盾牌少跑圈數或標記已完成多運動"
+                  className="inline-flex items-center gap-0.5 text-[10px] font-black text-white bg-[#976666] hover:bg-[#7F5252] px-1.5 py-0.2 rounded shadow-sm transition"
+                >
+                  🏃 {getExerciseLabel(st)}{st.runCount > 1 ? ` ×${st.runCount}` : ''}
                 </button>
               )
             )}
@@ -930,14 +1211,15 @@ function AttendanceBoard({
   };
 
   return (
-    <div className="space-y-4">
-      <div className="bg-gradient-to-r from-[#6D7B87] via-[#838791] to-[#98A89A] rounded-3xl p-5 text-white shadow-md flex flex-col lg:flex-row items-center justify-between gap-4 border border-[#CCD2CC]/60">
-        <div className="flex items-center gap-4">
-          <div className="bg-white/20 backdrop-blur-md p-3.5 rounded-2xl">
-            <Clock className="w-10 h-10 text-white" />
+    <div className="space-y-3">
+      {/* 頂部早自習看板橫幅 */}
+      <div className="bg-gradient-to-r from-[#6D7B87] via-[#838791] to-[#98A89A] rounded-3xl p-4 text-white shadow-md flex flex-col lg:flex-row items-center justify-between gap-3 border border-[#CCD2CC]/60">
+        <div className="flex items-center gap-3.5">
+          <div className="bg-white/20 backdrop-blur-md p-3 rounded-2xl">
+            <Clock className="w-8 h-8 text-white" />
           </div>
           <div>
-            <div className="text-sm font-bold text-white/95 tracking-wide flex flex-wrap items-center gap-2">
+            <div className="text-xs sm:text-sm font-bold text-white/95 tracking-wide flex flex-wrap items-center gap-2">
               <span>☀️ {classTitle} 早自習到校看板・{dateLabel}</span>
               <span className="px-2 py-0.5 rounded-full bg-white/20 text-xs font-black">
                 📌 {seatingSourceLabel || '最新座位表'}
@@ -948,68 +1230,82 @@ function AttendanceBoard({
                 </span>
               )}
             </div>
-            <div className="text-5xl sm:text-6xl font-black tracking-wider font-mono drop-shadow-sm">
+            <div className="text-4xl sm:text-5xl font-black tracking-wider font-mono drop-shadow-sm">
               {timeHMS}
             </div>
-            <div className="text-xs font-bold text-white/90 mt-1 flex flex-wrap items-center gap-2">
-              <span>✨ 集滿 ⭐⭐⭐ 消 1 次遲到或存 🛡️ 盾牌</span>
-              <span className="bg-[#5C7488] px-2 py-0.5 rounded-full">男生</span>
-              <span className="bg-[#A87271] px-2 py-0.5 rounded-full">女生</span>
-              <span className="inline-flex items-center gap-1 bg-black/15 px-2 py-0.5 rounded-full">
+            <div className="text-xs font-bold text-white/90 mt-1 flex flex-wrap items-center gap-1.5">
+              <span>✨ 集滿 ⭐⭐⭐ 存 🛡️ 盾牌（跑步可折抵圈數）</span>
+              <span className="bg-[#5C7488] px-2 py-0.2 rounded-full">男生</span>
+              <span className="bg-[#A87271] px-2 py-0.2 rounded-full">女生</span>
+              <span className="inline-flex items-center gap-1 bg-black/15 px-2 py-0.2 rounded-full">
                 <span>週一~五：</span>
                 <span className="px-1.5 rounded bg-[#738A75]">準時</span>
                 <span className="px-1.5 rounded bg-[#976666]">遲到</span>
                 <span className="px-1.5 rounded bg-[#8A8A96]">請假</span>
+                <span className="px-1.5 rounded bg-[#8C533E]">曠課</span>
               </span>
             </div>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* 顯眼的「請幫老師轉達」按鈕（學生與老師皆可點開查看） */}
-          <button
-            onClick={() => setShowMemoModal(true)}
-            className={`relative px-4 py-3 rounded-2xl font-black text-sm flex items-center gap-2 shadow-md transition active:scale-95 ${
-              teacherMemo.text
-                ? 'bg-[#FAF8F5] text-[#835555] ring-2 ring-white hover:bg-white'
-                : 'bg-white/20 hover:bg-white/30 text-white backdrop-blur-md'
-            }`}
-          >
-            {teacherMemo.text && (
-              <span className="absolute -top-1.5 -right-1.5 flex h-4 w-4">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#976666] opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-4 w-4 bg-[#976666] text-[9px] text-white items-center justify-center">!</span>
-              </span>
-            )}
-            <Bell className="w-5 h-5" />
-            <div className="text-left leading-tight">
-              <div>📢 請幫老師轉達</div>
-              <div className={`text-[11px] font-bold ${teacherMemo.text ? 'text-[#976666]' : 'text-white/80'}`}>
-                {teacherMemo.text ? '有老師交代事項・點我查看' : '目前無交代事項'}
-              </div>
-            </div>
-          </button>
 
-          <div className="bg-white/20 backdrop-blur-md px-4 py-2 rounded-2xl text-center min-w-[84px]">
-            <div className="text-xs font-bold text-white/90">今日遲到</div>
-            <div className="text-2xl font-black">{todayLateCount}</div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="bg-white/20 backdrop-blur-md px-3.5 py-1.5 rounded-2xl text-center min-w-[76px]">
+            <div className="text-[11px] font-bold text-white/90">今日遲到</div>
+            <div className="text-xl font-black">{todayLateCount}</div>
           </div>
-          <div className="bg-white/20 backdrop-blur-md px-4 py-2 rounded-2xl text-center min-w-[84px]">
-            <div className="text-xs font-bold text-white/90">今日請假</div>
-            <div className="text-2xl font-black">{todayLeaveCount}</div>
+          <div className="bg-white/20 backdrop-blur-md px-3.5 py-1.5 rounded-2xl text-center min-w-[76px]">
+            <div className="text-[11px] font-bold text-white/90">請假/曠課</div>
+            <div className="text-xl font-black">{todayLeaveCount}<span className="text-sm opacity-75">/{todayTruantCount}</span></div>
           </div>
-          <div className="bg-white/20 backdrop-blur-md px-4 py-2 rounded-2xl text-center min-w-[96px]">
-            <div className="text-xs font-bold text-white/90">聯絡簿未交</div>
-            <div className="text-2xl font-black">{todayRecord.noContactBook ? '免收' : todayContactUnsubmittedCount}</div>
+          <div className="bg-white/20 backdrop-blur-md px-3.5 py-1.5 rounded-2xl text-center min-w-[88px]">
+            <div className="text-[11px] font-bold text-white/90">聯絡簿未交</div>
+            <div className="text-xl font-black">{todayRecord.noContactBook ? '免收' : todayContactUnsubmittedCount}</div>
           </div>
         </div>
       </div>
 
-      {/* 控制列（鎖定時轉為學生大屏提示列：僅開放自助遲到報到與查看轉達事項） */}
+      {/* 「📢 請幫老師轉達」直接展開顯示區塊（無需點擊即清晰可見） */}
+      {(currentMemoObj.text || !isScreenLocked) && (
+        <div className="bg-[#FAF8F5] border-2 border-[#C09D9B] rounded-2xl p-3.5 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 flex-1 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[#976666] text-white flex items-center justify-center shrink-0 mt-0.5 shadow-sm">
+              <Bell className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-black text-[#835555]">📢 請幫老師轉達（{selectedDate} 交代事項）</span>
+                {currentMemoObj.updatedAt && (
+                  <span className="text-[11px] font-bold text-[#7A848D]">更新於 {currentMemoObj.updatedAt}</span>
+                )}
+              </div>
+              {currentMemoObj.text ? (
+                <p className="text-base sm:text-lg font-black text-[#3F454A] whitespace-pre-wrap mt-1 leading-snug">
+                  {currentMemoObj.text}
+                </p>
+              ) : (
+                <p className="text-xs font-bold text-[#8D969E] mt-0.5">
+                  目前 {selectedDate} 尚未輸入交代事項（老師可在右側新增，儲存後會直接展開顯示在此處）
+                </p>
+              )}
+            </div>
+          </div>
+          {!isScreenLocked && (
+            <button
+              onClick={() => handleOpenEditMemo(selectedDate)}
+              className="px-3.5 py-2 rounded-xl bg-[#976666] hover:bg-[#7F5252] text-white font-black text-xs flex items-center gap-1.5 shrink-0 shadow-sm transition"
+            >
+              <MessageSquare className="w-3.5 h-3.5" /> {currentMemoObj.text ? '編輯今日轉達' : '+ 新增今日轉達'}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* 控制列 */}
       {isScreenLocked ? (
-        <div className="bg-[#EFECE6] rounded-2xl p-3.5 border-2 border-[#C09D9B] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-sm font-black text-[#6D4D4D]">
+        <div className="bg-[#EFECE6] rounded-2xl p-3 border-2 border-[#C09D9B] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs sm:text-sm font-black text-[#6D4D4D]">
             <Lock className="w-4 h-4 text-[#976666] shrink-0" />
-            <span>大屏鎖定中：遲到同學請直接點自己的座位報到（已登記後僅老師可修改）；其他資料皆為唯讀展示。</span>
+            <span>大屏鎖定中：遲到同學請直接點自己的座位報到到校（登記後僅老師可修改）；其他資料皆為唯讀展示。</span>
           </div>
           <div className="flex items-center gap-2">
             <button onClick={() => setIsTeacherView(v => !v)} className="px-3 py-1.5 rounded-xl bg-white border border-[#DBD2C9] text-[#5B656E] font-bold text-xs flex items-center gap-1">
@@ -1024,80 +1320,76 @@ function AttendanceBoard({
           </div>
         </div>
       ) : (
-        <div className="bg-[#FAF8F5] rounded-2xl p-3.5 shadow-sm border border-[#DBD2C9] space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <button onClick={() => setMode('late')} className={`px-3.5 py-2 rounded-xl font-bold text-sm transition flex items-center gap-1.5 ${mode === 'late' ? 'bg-[#976666] text-white shadow-md' : 'bg-[#F4EBEB] text-[#835555] hover:bg-[#EBDDDD]'}`}>
+        <div className="bg-[#FAF8F5] rounded-2xl p-3 shadow-sm border border-[#DBD2C9] space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button onClick={() => setMode('late')} className={`px-3 py-1.5 rounded-xl font-bold text-xs sm:text-sm transition flex items-center gap-1 ${mode === 'late' ? 'bg-[#976666] text-white shadow-md' : 'bg-[#F4EBEB] text-[#835555] hover:bg-[#EBDDDD]'}`}>
                 ⏰ 點選遲到
               </button>
-              <button onClick={() => setMode('leave')} className={`px-3.5 py-2 rounded-xl font-bold text-sm transition flex items-center gap-1.5 ${mode === 'leave' ? 'bg-[#8A8A96] text-white shadow-md' : 'bg-[#EFEFF2] text-[#6B6B73] hover:bg-[#E4E4E9]'}`}>
-                🏥 點選請假
+              <button onClick={() => setMode('leave')} className={`px-3 py-1.5 rounded-xl font-bold text-xs sm:text-sm transition flex items-center gap-1 ${mode === 'leave' ? 'bg-[#8A8A96] text-white shadow-md' : 'bg-[#EFEFF2] text-[#6B6B73] hover:bg-[#E4E4E9]'}`}>
+                🏥 請假(有告知)
               </button>
-              <button onClick={() => setMode('contact')} className={`px-3.5 py-2 rounded-xl font-bold text-sm transition flex items-center gap-1.5 ${mode === 'contact' ? 'bg-[#738A75] text-white shadow-md' : 'bg-[#EEF2EE] text-[#4F6151] hover:bg-[#E1E8E1]'}`}>
-                <CheckSquare className="w-4 h-4" /> 聯絡簿點名（點＝已交）
+              <button onClick={() => setMode('truant')} className={`px-3 py-1.5 rounded-xl font-bold text-xs sm:text-sm transition flex items-center gap-1 ${mode === 'truant' ? 'bg-[#8C533E] text-white shadow-md' : 'bg-[#F3EAE4] text-[#7A4633] hover:bg-[#E8DBD2]'}`}>
+                🚨 曠課(未告知)
               </button>
-              <button onClick={() => setMode('collect')} className={`px-3.5 py-2 rounded-xl font-bold text-sm transition flex items-center gap-1.5 ${mode === 'collect' ? 'bg-[#5C7488] text-white shadow-md' : 'bg-[#E9EFF4] text-[#4A6072] hover:bg-[#DCE6EE]'}`}>
+              <button onClick={() => setMode('contact')} className={`px-3 py-1.5 rounded-xl font-bold text-xs sm:text-sm transition flex items-center gap-1 ${mode === 'contact' ? 'bg-[#738A75] text-white shadow-md' : 'bg-[#EEF2EE] text-[#4F6151] hover:bg-[#E1E8E1]'}`}>
+                <CheckSquare className="w-4 h-4" /> 聯絡簿點名
+              </button>
+              <button onClick={() => setMode('collect')} className={`px-3 py-1.5 rounded-xl font-bold text-xs sm:text-sm transition flex items-center gap-1 ${mode === 'collect' ? 'bg-[#5C7488] text-white shadow-md' : 'bg-[#E9EFF4] text-[#4A6072] hover:bg-[#DCE6EE]'}`}>
                 📋 收件追蹤 ({activeCollections.length})
-              </button>
-              <button
-                onClick={() => { setMemoDraft(teacherMemo.text || ''); setShowEditMemoModal(true); }}
-                className="px-3.5 py-2 rounded-xl font-bold text-sm transition flex items-center gap-1.5 bg-[#F4EFE8] text-[#6B5C4D] border border-[#C7B9A9] hover:bg-[#EAE1D6]"
-              >
-                <MessageSquare className="w-4 h-4" /> 編輯轉達備忘錄
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1">
                 <Calendar className="w-4 h-4 text-indigo-500" />
-                <input type="date" value={selectedDate} onChange={(e) => setSelectedDate(e.target.value)} className="bg-transparent text-sm font-bold text-slate-700 outline-none" />
+                <input type="date" value={selectedDate} onChange={(e) => setSelectedDate(e.target.value)} className="bg-transparent text-xs sm:text-sm font-bold text-slate-700 outline-none" />
               </div>
-              <button onClick={() => setIsTeacherView(v => !v)} className="px-3 py-2 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold text-sm flex items-center gap-1.5 transition">
-                <ArrowUpDown className="w-4 h-4" /> {isTeacherView ? '講台視角' : '學生視角'}
+              <button onClick={() => setIsTeacherView(v => !v)} className="px-2.5 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold text-xs flex items-center gap-1 transition">
+                <ArrowUpDown className="w-3.5 h-3.5" /> {isTeacherView ? '講台視角' : '學生視角'}
               </button>
               {!todayRecord.settled ? (
-                <button onClick={handleSettleDay} className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-black text-sm flex items-center gap-1.5 shadow-sm transition">
-                  <Sparkles className="w-4 h-4" /> 結算今日
+                <button onClick={handleSettleDay} className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-black text-xs flex items-center gap-1 shadow-sm transition">
+                  <Sparkles className="w-3.5 h-3.5" /> 結算今日
                 </button>
               ) : (
-                <button onClick={handleUndoSettle} className="px-3.5 py-2 rounded-xl bg-emerald-100 hover:bg-amber-100 text-emerald-800 font-black text-sm flex items-center gap-1.5 transition">
-                  <RotateCcw className="w-4 h-4" /> 已結算(解除)
+                <button onClick={handleUndoSettle} className="px-3 py-1.5 rounded-xl bg-emerald-100 hover:bg-amber-100 text-emerald-800 font-black text-xs flex items-center gap-1 transition">
+                  <RotateCcw className="w-3.5 h-3.5" /> 已結算(解除)
                 </button>
               )}
               <button
                 onClick={() => { setIsScreenLocked(true); showToast('🔒 已鎖定大屏，學生無法修改資料'); }}
-                className="px-3.5 py-2 rounded-xl bg-[#976666] hover:bg-[#7F5252] text-white font-black text-sm flex items-center gap-1.5 shadow-sm transition"
+                className="px-3 py-1.5 rounded-xl bg-[#976666] hover:bg-[#7F5252] text-white font-black text-xs flex items-center gap-1 shadow-sm transition"
               >
-                <Lock className="w-4 h-4" /> 鎖定大屏
+                <Lock className="w-3.5 h-3.5" /> 鎖定大屏
               </button>
-              <button onClick={handleExportCSV} className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm flex items-center gap-1.5 transition">
-                <Download className="w-4 h-4" /> 匯出
+              <button onClick={handleExportCSV} className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs flex items-center gap-1 transition">
+                <Download className="w-3.5 h-3.5" /> 匯出
               </button>
             </div>
           </div>
 
-          {/* 聯絡簿專屬工具列 */}
           {mode === 'contact' && (
-            <div className="pt-2.5 border-t border-[#E6DFD6] flex flex-wrap items-center justify-between gap-2">
+            <div className="pt-2 border-t border-[#E6DFD6] flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-bold text-[#555F67]">
                 {todayRecord.noContactBook
                   ? '🌿 今日已設為「不用繳聯絡簿」，系統不會列入未交提醒。'
-                  : `📓 點選下方座位代表「已繳交聯絡簿」，目前尚有 ${todayContactUnsubmittedCount} 位未交（請假自動略過）。`}
+                  : `📓 點選下方座位代表「已繳交聯絡簿」，目前尚有 ${todayContactUnsubmittedCount} 位未交（請假/曠課自動略過）。`}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {!todayRecord.noContactBook && (
                   <>
-                    <button onClick={() => handleMarkAllContactSubmitted(true)} className="px-3 py-1.5 rounded-xl bg-[#EEF2EE] hover:bg-[#DFE7DF] text-[#4F6151] font-black text-xs">
+                    <button onClick={() => handleMarkAllContactSubmitted(true)} className="px-3 py-1 rounded-xl bg-[#EEF2EE] hover:bg-[#DFE7DF] text-[#4F6151] font-black text-xs">
                       全部標記已交
                     </button>
-                    <button onClick={() => handleMarkAllContactSubmitted(false)} className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs">
+                    <button onClick={() => handleMarkAllContactSubmitted(false)} className="px-3 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs">
                       重設未交
                     </button>
                   </>
                 )}
                 <button
                   onClick={handleToggleNoContactBook}
-                  className={`px-3.5 py-1.5 rounded-xl font-black text-xs transition ${
+                  className={`px-3 py-1 rounded-xl font-black text-xs transition ${
                     todayRecord.noContactBook
                       ? 'bg-[#738A75] text-white'
                       : 'bg-[#EFEAE3] hover:bg-[#E4DDD4] text-[#6B5C4D] border border-[#C7B9A9]'
@@ -1109,9 +1401,8 @@ function AttendanceBoard({
             </div>
           )}
 
-          {/* 收件追蹤專屬工具列 */}
           {mode === 'collect' && (
-            <div className="pt-2.5 border-t border-[#E6DFD6] flex flex-wrap items-center justify-between gap-2.5">
+            <div className="pt-2 border-t border-[#E6DFD6] flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 {activeCollections.length === 0 ? (
                   <span className="text-xs font-bold text-slate-400">尚未建立今日收件項目，請在右側新增（例如：同意書、回條）</span>
@@ -1124,7 +1415,7 @@ function AttendanceBoard({
                       <button
                         key={col.id}
                         onClick={() => setActiveCollectionId(col.id)}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-black border transition ${
+                        className={`px-3 py-1 rounded-xl text-xs font-black border transition ${
                           isActive ? 'bg-[#5C7488] text-white border-[#5C7488] shadow-sm' : 'bg-white text-[#4A5056] border-[#DBD2C9] hover:border-[#7A848D]'
                         }`}
                       >
@@ -1140,9 +1431,9 @@ function AttendanceBoard({
                   value={newCollectionTitle}
                   onChange={e => setNewCollectionTitle(e.target.value)}
                   placeholder="輸入要收的項目（如：同意書）"
-                  className="bg-white border border-[#DBD2C9] rounded-xl px-3 py-1.5 text-xs font-bold outline-none focus:border-[#5C7488] w-48"
+                  className="bg-white border border-[#DBD2C9] rounded-xl px-3 py-1 text-xs font-bold outline-none focus:border-[#5C7488] w-44"
                 />
-                <button type="submit" className="px-3 py-1.5 rounded-xl bg-[#5C7488] hover:bg-[#4A6072] text-white font-black text-xs flex items-center gap-1">
+                <button type="submit" className="px-3 py-1 rounded-xl bg-[#5C7488] hover:bg-[#4A6072] text-white font-black text-xs flex items-center gap-1">
                   <Plus className="w-3.5 h-3.5" /> 新增收件
                 </button>
               </form>
@@ -1151,43 +1442,84 @@ function AttendanceBoard({
         </div>
       )}
 
-      {/* 置頂焦點名單：今日遲到 & 聯絡簿未交 & 各項收件未交（大屏鎖定時同樣清晰顯示） */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-        <div className="bg-[#F5ECEC] border-2 border-[#C09D9B] rounded-2xl p-3.5 shadow-sm">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-sm font-black text-[#835555]">
-              ⏰ 今日遲到名單 ({todayLateList.length} 人)
-            </span>
-            {todayLateList.length > 0 && (
-              <span className="text-[11px] font-bold text-[#976666]">依抵達時間紀錄</span>
+      {/* 置頂焦點名單：今日遲到 / 請假與曠課 & 聯絡簿未交 & 榮譽盾牌榜 */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5">
+        <div className="bg-[#F5ECEC] border-2 border-[#C09D9B] rounded-2xl p-3 shadow-sm space-y-2">
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-xs sm:text-sm font-black text-[#835555]">
+                ⏰ 今日遲到名單 ({todayLateList.length} 人)
+              </span>
+              {!isScreenLocked && todayLateList.length > 0 && (
+                <span className="text-[11px] font-bold text-[#976666]">點名字可登記到校時間或請假</span>
+              )}
+            </div>
+            {todayLateList.length === 0 ? (
+              <div className="text-xs font-black text-[#4F6151] bg-white/75 px-3 py-1.5 rounded-xl border border-[#CCD2CC]">
+                🎉 太棒了！目前全員準時到校
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {todayLateList.map(({ student, rec }) => {
+                  const arrivedTime = rec?.time;
+                  const badgeContent = (
+                    <>
+                      <span>{student.number}號 {student.name}</span>
+                      <span className={`px-1.5 py-0.2 rounded-md text-[10px] font-black ${
+                        arrivedTime
+                          ? 'bg-white text-[#4F6151]'
+                          : 'bg-amber-200 text-[#6B4226]'
+                      }`}>
+                        {arrivedTime ? `${arrivedTime}到校` : '尚未到校'}
+                      </span>
+                    </>
+                  );
+                  return isScreenLocked ? (
+                    <span
+                      key={student.id}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-xl text-white text-xs font-black shadow-sm ${
+                        arrivedTime ? 'bg-[#7A848D]' : 'bg-[#976666]'
+                      }`}
+                    >
+                      {badgeContent}
+                    </span>
+                  ) : (
+                    <button
+                      key={student.id}
+                      onClick={() => setLateFollowUpTarget({ student, customTime: arrivedTime || timeHM })}
+                      title="點擊登記到校時間或改為請假"
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-xl text-white text-xs font-black shadow-sm transition hover:opacity-90 ${
+                        arrivedTime ? 'bg-[#7A848D]' : 'bg-[#976666]'
+                      }`}
+                    >
+                      {badgeContent}
+                    </button>
+                  );
+                })}
+              </div>
             )}
           </div>
-          {todayLateList.length === 0 ? (
-            <div className="text-xs font-black text-[#4F6151] bg-white/75 px-3 py-2 rounded-xl border border-[#CCD2CC]">
-              🎉 太棒了！目前全員準時到校
-            </div>
-          ) : (
-            <div className="flex flex-wrap gap-1.5">
-              {todayLateList.map(({ student, rec }) => (
+
+          {todayAbsentList.length > 0 && (
+            <div className="pt-1.5 border-t border-[#C09D9B]/50 flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-black text-[#5B656E]">缺席明細：</span>
+              {todayAbsentList.map(({ student, status }) => (
                 <span
                   key={student.id}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-[#976666] text-white text-xs font-black shadow-sm"
+                  className={`inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-black text-white ${
+                    status === 'truant' ? 'bg-[#8C533E]' : 'bg-[#8A8A96]'
+                  }`}
                 >
-                  <span>{student.number}號 {student.name}</span>
-                  {rec?.time && (
-                    <span className="px-1.5 py-0.5 rounded-md bg-white/20 text-[10px] font-mono">
-                      {rec.time}
-                    </span>
-                  )}
+                  {status === 'truant' ? '🚨 曠課' : '🏥 請假'}・{student.number}號 {student.name}
                 </span>
               ))}
             </div>
           )}
         </div>
 
-        <div className="bg-[#F4EFE8] border-2 border-[#C7B9A9] rounded-2xl p-3.5 shadow-sm">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-sm font-black text-[#6B5C4D]">
+        <div className="bg-[#F4EFE8] border-2 border-[#C7B9A9] rounded-2xl p-3 shadow-sm">
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="text-xs sm:text-sm font-black text-[#6B5C4D]">
               📓 聯絡簿尚未繳交 ({todayRecord.noContactBook ? '今日免收' : `${todayUnsubmittedContactList.length} 人`})
             </span>
             {!isScreenLocked && !todayRecord.noContactBook && todayUnsubmittedContactList.length > 0 && (
@@ -1195,20 +1527,20 @@ function AttendanceBoard({
             )}
           </div>
           {todayRecord.noContactBook ? (
-            <div className="text-xs font-black text-[#4F6151] bg-white/75 px-3 py-2 rounded-xl border border-[#CCD2CC]">
+            <div className="text-xs font-black text-[#4F6151] bg-white/75 px-3 py-1.5 rounded-xl border border-[#CCD2CC]">
               🌿 今日已設定不用繳交聯絡簿
             </div>
           ) : todayUnsubmittedContactList.length === 0 ? (
-            <div className="text-xs font-black text-[#4F6151] bg-white/75 px-3 py-2 rounded-xl border border-[#CCD2CC]">
+            <div className="text-xs font-black text-[#4F6151] bg-white/75 px-3 py-1.5 rounded-xl border border-[#CCD2CC]">
               🎉 全班聯絡簿皆已繳交完畢！
             </div>
           ) : (
-            <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
+            <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pr-1">
               {todayUnsubmittedContactList.map(student => (
                 isScreenLocked ? (
                   <span
                     key={student.id}
-                    className="inline-flex items-center px-2.5 py-1 rounded-xl bg-white border border-[#C7B9A9] text-[#5C4E42] text-xs font-black"
+                    className="inline-flex items-center px-2.5 py-0.5 rounded-xl bg-white border border-[#C7B9A9] text-[#5C4E42] text-xs font-black"
                   >
                     {student.number}號 {student.name}
                   </span>
@@ -1217,7 +1549,7 @@ function AttendanceBoard({
                     key={student.id}
                     onClick={() => handleQuickSubmitContact(student)}
                     title="點擊標記聯絡簿已繳交"
-                    className="inline-flex items-center px-2.5 py-1 rounded-xl bg-white hover:bg-[#738A75] hover:text-white hover:border-[#738A75] border border-[#C7B9A9] text-[#5C4E42] text-xs font-black transition shadow-sm"
+                    className="inline-flex items-center px-2.5 py-0.5 rounded-xl bg-white hover:bg-[#738A75] hover:text-white hover:border-[#738A75] border border-[#C7B9A9] text-[#5C4E42] text-xs font-black transition shadow-sm"
                   >
                     {student.number}號 {student.name}
                   </button>
@@ -1226,33 +1558,133 @@ function AttendanceBoard({
             </div>
           )}
         </div>
+
+        <div className="bg-[#ECEFF1] border-2 border-[#99A8B5] rounded-2xl p-3 shadow-sm">
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="text-xs sm:text-sm font-black text-[#3F5364]">
+              🛡️ 榮譽盾牌榜 ({shieldHoldersList.length} 人)
+            </span>
+            <span className="text-[11px] font-bold text-[#5C7488]">
+              {isScreenLocked ? '上課可折抵少跑步' : '點名字登記使用掉盾牌'}
+            </span>
+          </div>
+          {shieldHoldersList.length === 0 ? (
+            <div className="text-xs font-bold text-[#5B656E] bg-white/75 px-3 py-1.5 rounded-xl border border-[#CCD2D6]">
+              ⭐ 集滿連續 3 天準時即可獲得 🛡️ 盾牌！
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pr-1">
+              {shieldHoldersList.map(({ student, shields, usedToday }) => {
+                const pillBody = (
+                  <>
+                    <span>{student.number}號 {student.name}</span>
+                    <span className={`px-1.5 py-0.2 rounded-md text-[10px] ${shields > 0 ? 'bg-[#5C7488] text-white' : 'bg-slate-200 text-slate-600'}`}>
+                      🛡️ ×{shields}
+                    </span>
+                    {usedToday > 0 && (
+                      <span className="px-1.5 py-0.2 rounded-md bg-[#738A75] text-white text-[10px]">
+                        ✓已用{usedToday}張
+                      </span>
+                    )}
+                  </>
+                );
+                return isScreenLocked ? (
+                  <span
+                    key={student.id}
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-xl bg-white border border-[#99A8B5] text-[#2D3D4A] text-xs font-black shadow-sm"
+                  >
+                    {pillBody}
+                  </span>
+                ) : (
+                  <button
+                    key={student.id}
+                    onClick={() => setShieldTargetStudent(student)}
+                    title="點擊登記使用掉盾牌（少跑步）"
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-xl bg-white hover:bg-[#DFE4E8] border-2 border-[#99A8B5] text-[#2D3D4A] text-xs font-black shadow-sm transition cursor-pointer"
+                  >
+                    {pillBody}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* 各項收件尚未繳交名單（讓學生在教室大屏清楚看到還有什麼東西沒交） */}
+      {/* A + B 方案：需要多動動的同學清單（可直接使用盾牌少跑圈數或標記已完成） */}
+      {extraExerciseList.length > 0 && (
+        <div className="bg-[#F4ECEA] border-2 border-[#C09D9B] rounded-2xl p-3 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+            <span className="text-xs sm:text-sm font-black text-[#855858]">
+              🏃 需要多動動的同學 ({extraExerciseList.length} 人)
+            </span>
+            <span className="text-[11px] font-bold text-[#8A5B5B]">
+              {isScreenLocked
+                ? '下課後請找老師登記使用 🛡️ 盾牌少跑圈數或完成多運動時間'
+                : '點擊同學名字可選擇「🛡️ 使用盾牌少跑 1 圈/分」或「✅ 已完成消除 1 次」'}
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {extraExerciseList.map(({ student, st }) => {
+              const label = (
+                <>
+                  <span>{student.number}號 {student.name}</span>
+                  <span className="px-1.5 py-0.2 rounded-md bg-[#976666] text-white text-[10px]">
+                    {getExerciseLabel(st)}{st.runCount > 1 ? ` ×${st.runCount}` : ''}
+                  </span>
+                  {st.shields > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-md bg-[#5C7488] text-white text-[10px]">
+                      🛡️×{st.shields}
+                    </span>
+                  )}
+                </>
+              );
+              return isScreenLocked ? (
+                <span
+                  key={student.id}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white border border-[#C09D9B] text-[#523434] text-xs font-black"
+                >
+                  {label}
+                </span>
+              ) : (
+                <button
+                  key={student.id}
+                  onClick={() => setExerciseTargetStudent(student)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white hover:bg-[#F5ECEC] border-2 border-[#C09D9B] text-[#523434] text-xs font-black shadow-sm transition"
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 各項收件尚未繳交名單 */}
       {activeCollections.length > 0 && (
-        <div className="bg-[#EDF1F4] border-2 border-[#99A8B5] rounded-2xl p-3.5 shadow-sm space-y-2.5">
+        <div className="bg-[#EDF1F4] border-2 border-[#99A8B5] rounded-2xl p-3 shadow-sm space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-black text-[#3F5364]">
+            <span className="text-xs sm:text-sm font-black text-[#3F5364]">
               📋 班級各項待繳交追蹤（尚未繳交名單）
             </span>
             <span className="text-[11px] font-bold text-[#5C7488]">請未交同學儘速補交給老師或股長</span>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
             {activeCollections.map(col => {
               const submittedSet = new Set(ensureArray(col.submitted).map(String));
               const unsubList = students.filter(s => !submittedSet.has(String(s.number)));
               return (
-                <div key={col.id} className="bg-white/85 rounded-xl p-2.5 border border-[#C5D0DA]">
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                <div key={col.id} className="bg-white/85 rounded-xl p-2 border border-[#C5D0DA]">
+                  <div className="flex items-center justify-between gap-2 mb-1">
                     <span className="text-xs font-black text-[#2D3D4A]">📌 {col.title}</span>
-                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${unsubList.length === 0 ? 'bg-[#DCE3DC] text-[#4F6151]' : 'bg-[#EAD8D8] text-[#8A5B5B]'}`}>
+                    <span className={`px-2 py-0.2 rounded-full text-[10px] font-black ${unsubList.length === 0 ? 'bg-[#DCE3DC] text-[#4F6151]' : 'bg-[#EAD8D8] text-[#8A5B5B]'}`}>
                       {unsubList.length === 0 ? '已全數收齊 🎉' : `尚缺 ${unsubList.length} 人`}
                     </span>
                   </div>
                   {unsubList.length > 0 && (
                     <div className="flex flex-wrap gap-1">
                       {unsubList.map(stu => (
-                        <span key={stu.id} className="px-2 py-0.5 rounded-lg bg-[#F5ECEC] border border-[#C09D9B] text-[#6D4444] text-xs font-black">
+                        <span key={stu.id} className="px-2 py-0.2 rounded-lg bg-[#F5ECEC] border border-[#C09D9B] text-[#6D4444] text-xs font-black">
                           {stu.number}號 {stu.name}
                         </span>
                       ))}
@@ -1266,24 +1698,24 @@ function AttendanceBoard({
       )}
 
       {!isTeacherView && (
-        <div className="text-center py-2 bg-[#CCD2CC] text-[#4A544B] font-black rounded-2xl tracking-widest text-sm">
+        <div className="text-center py-1.5 bg-[#CCD2CC] text-[#4A544B] font-black rounded-2xl tracking-widest text-xs sm:text-sm">
           🧑‍🏫 講台 / 黑板方向
         </div>
       )}
 
-      <div className="overflow-x-auto pb-2">
-        <div className="grid gap-2.5 min-w-[600px]" style={{ gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))` }}>
+      <div className="overflow-x-auto pb-1">
+        <div className="grid gap-2 min-w-[600px]" style={{ gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))` }}>
           {displaySeats.map(slot => {
             if (slot.isBlocked) {
               return (
-                <div key={`b-${slot.idx}`} className="rounded-2xl border-2 border-dashed border-slate-200 bg-slate-100/60 flex items-center justify-center text-xs text-slate-400 font-bold min-h-[132px]">
+                <div key={`b-${slot.idx}`} className="rounded-2xl border-2 border-dashed border-slate-200 bg-slate-100/60 flex items-center justify-center text-xs text-slate-400 font-bold min-h-[112px]">
                   走道
                 </div>
               );
             }
             if (!slot.student) {
               return (
-                <div key={`e-${slot.idx}`} className="rounded-2xl border-2 border-dashed border-slate-200 bg-white/60 flex items-center justify-center text-xs text-slate-300 font-bold min-h-[132px]">
+                <div key={`e-${slot.idx}`} className="rounded-2xl border-2 border-dashed border-slate-200 bg-white/60 flex items-center justify-center text-xs text-slate-300 font-bold min-h-[112px]">
                   空位
                 </div>
               );
@@ -1294,15 +1726,15 @@ function AttendanceBoard({
       </div>
 
       {isTeacherView && (
-        <div className="text-center py-2 bg-[#7A848D] text-white font-black rounded-2xl tracking-widest text-sm shadow-sm">
+        <div className="text-center py-1.5 bg-[#7A848D] text-white font-black rounded-2xl tracking-widest text-xs sm:text-sm shadow-sm">
           👩‍🏫 講台位置（老師往下看視角）
         </div>
       )}
 
       {unseatedStudents.length > 0 && (
-        <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm">
-          <div className="text-xs font-black text-slate-500 mb-2.5">尚未排入座位表的學生 ({unseatedStudents.length} 人)</div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
+        <div className="bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-sm">
+          <div className="text-xs font-black text-slate-500 mb-2">尚未排入座位表的學生 ({unseatedStudents.length} 人)</div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2">
             {unseatedStudents.map(s => renderCard(s, `u-${s.number}`))}
           </div>
         </div>
@@ -1348,7 +1780,7 @@ function AttendanceBoard({
                 {studentSelfLateTarget.number}號 {studentSelfLateTarget.name} 遲到報到
               </h3>
               <p className="text-sm font-bold text-slate-500">
-                現在時間 <span className="font-mono font-black text-[#976666] text-base">{timeHM}</span>，確定登記遲到嗎？
+                現在時間 <span className="font-mono font-black text-[#976666] text-base">{timeHM}</span>，確定登記到校嗎？
               </p>
               <p className="text-xs font-bold text-slate-400">（登記後僅老師登入可修改或取消）</p>
             </div>
@@ -1372,62 +1804,192 @@ function AttendanceBoard({
         </div>
       )}
 
-      {/* 「請幫老師轉達」大字看板彈窗（學生點擊查看） */}
-      {showMemoModal && (
-        <div className="fixed inset-0 bg-slate-900/55 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#FAF8F5] rounded-3xl p-6 sm:p-8 w-full max-w-2xl shadow-2xl border-4 border-[#C7B9A9] space-y-5">
-            <div className="flex items-center justify-between border-b-2 border-[#DBD2C9] pb-3">
-              <div className="flex items-center gap-2.5">
-                <div className="w-11 h-11 rounded-2xl bg-[#976666] text-white flex items-center justify-center shadow-sm">
-                  <Bell className="w-6 h-6" />
-                </div>
-                <div>
-                  <h3 className="text-xl font-black text-[#4A5056]">📢 老師交代事項（請幫老師轉達）</h3>
-                  <p className="text-xs font-bold text-[#7A848D]">
-                    {teacherMemo.updatedAt ? `最後更新：${teacherMemo.updatedAt}` : '導師即時留言板'}
-                  </p>
-                </div>
+      {/* 遲到學生二次點擊確認彈窗：登記到校時間 / 改為請假 / 改為曠課 / 恢復準時 */}
+      {lateFollowUpTarget && !isScreenLocked && (
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl p-6 w-full max-w-sm shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-black text-slate-800">
+                ⏰ {lateFollowUpTarget.student.number}號 {lateFollowUpTarget.student.name}
+              </h3>
+              <button type="button" onClick={() => setLateFollowUpTarget(null)} className="p-1 text-slate-400 hover:text-slate-600">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs font-bold text-slate-500">
+              該生目前已註記為遲到，請選擇後續狀態（若同學剛進教室，可直接登記到校時間）：
+            </p>
+
+            <div className="bg-[#EEF2EE] border border-[#CCD2CC] rounded-2xl p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-black text-[#4F6151]">到校時間：</span>
+                <input
+                  type="time"
+                  value={lateFollowUpTarget.customTime}
+                  onChange={e => setLateFollowUpTarget(prev => ({ ...prev, customTime: e.target.value }))}
+                  className="bg-white border border-[#A9B7AA] rounded-xl px-2.5 py-1 text-sm font-black text-slate-800 outline-none"
+                />
               </div>
-              <button onClick={() => setShowMemoModal(false)} className="p-2 rounded-xl hover:bg-[#E7E3DC] text-[#7A848D]">
-                <X className="w-6 h-6" />
+              <button
+                type="button"
+                onClick={() => handleLateFollowUpAction('arrived')}
+                className="w-full py-2.5 rounded-xl bg-[#738A75] hover:bg-[#5F7561] text-white font-black text-sm shadow-sm transition"
+              >
+                ✅ 同學已到校（登記 {lateFollowUpTarget.customTime || timeHM} 到校）
               </button>
             </div>
 
-            {teacherMemo.text ? (
-              <div className="bg-white rounded-2xl p-6 border-2 border-[#DBD2C9] min-h-[180px] max-h-[55vh] overflow-y-auto">
-                <p className="text-xl sm:text-2xl font-black text-[#3F454A] leading-relaxed whitespace-pre-wrap">
-                  {teacherMemo.text}
-                </p>
-              </div>
-            ) : (
-              <div className="bg-white/70 rounded-2xl p-10 text-center border-2 border-dashed border-[#DBD2C9]">
-                <div className="text-3xl mb-2">🌿</div>
-                <p className="text-base font-black text-[#6B737B]">目前老師沒有特別交代的事項喔！</p>
-                <p className="text-xs font-bold text-[#999EA2] mt-1">請同學安靜自習、準時繳交聯絡簿與作業</p>
-              </div>
-            )}
-
-            <div className="flex justify-between items-center pt-1">
-              {!isScreenLocked ? (
-                <button
-                  onClick={() => { setShowMemoModal(false); setMemoDraft(teacherMemo.text || ''); setShowEditMemoModal(true); }}
-                  className="px-4 py-2.5 rounded-xl bg-[#7A848D] hover:bg-[#67717A] text-white font-black text-sm flex items-center gap-1.5"
-                >
-                  <Edit3 className="w-4 h-4" /> 編輯交代事項
-                </button>
-              ) : <div />}
+            <div className="grid grid-cols-2 gap-2">
               <button
-                onClick={() => setShowMemoModal(false)}
-                className="px-6 py-2.5 rounded-xl bg-[#976666] hover:bg-[#7F5252] text-white font-black text-sm shadow-sm"
+                type="button"
+                onClick={() => handleLateFollowUpAction('leave')}
+                className="py-2.5 px-3 rounded-xl bg-[#EFEFF2] hover:bg-[#E2E2E8] text-[#5B5B66] border border-[#C6C6D0] font-black text-xs transition"
               >
-                我知道了
+                🏥 改為請假(有告知)
+              </button>
+              <button
+                type="button"
+                onClick={() => handleLateFollowUpAction('truant')}
+                className="py-2.5 px-3 rounded-xl bg-[#F3EAE4] hover:bg-[#E8DBD2] text-[#7A4633] border border-[#C9B3A5] font-black text-xs transition"
+              >
+                🚨 改為曠課(未告知)
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => handleLateFollowUpAction('ontime')}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs"
+              >
+                ✨ 按錯了，恢復準時
+              </button>
+              <button
+                type="button"
+                onClick={() => setLateFollowUpTarget(null)}
+                className="px-4 py-1.5 rounded-xl bg-slate-800 text-white font-bold text-xs"
+              >
+                關閉
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* 老師編輯「請幫老師轉達」備忘錄彈窗（支援手機快速輸入並即時同步大屏） */}
+      {/* A + B 方案：多運動時間與盾牌折抵互動視窗 */}
+      {exerciseTargetStudent && !isScreenLocked && (() => {
+        const stu = exerciseTargetStudent;
+        const st = getStat(String(stu.number));
+        return (
+          <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-3xl p-6 w-full max-w-sm shadow-2xl space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-lg font-black text-slate-800">
+                  🏃 {stu.number}號 {stu.name} 多運動時間
+                </h3>
+                <button type="button" onClick={() => setExerciseTargetStudent(null)} className="p-1 text-slate-400 hover:text-slate-600">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="bg-slate-50 rounded-2xl p-3.5 border border-slate-200 flex items-center justify-around text-center">
+                <div>
+                  <div className="text-[11px] font-bold text-slate-500">目前標準 / 剩餘次數</div>
+                  <div className="text-lg font-black text-[#976666]">{getExerciseLabel(st)}（共 {st.runCount} 次）</div>
+                </div>
+                <div className="w-px h-8 bg-slate-200" />
+                <div>
+                  <div className="text-[11px] font-bold text-slate-500">持有榮譽盾牌</div>
+                  <div className="text-lg font-black text-[#5C7488]">🛡️ ×{st.shields} 張</div>
+                </div>
+              </div>
+              <div className="space-y-2.5">
+              <button
+                type="button"
+                disabled={st.shields <= 0}
+                onClick={() => handleUseShieldForExercise(stu)}
+                className={`w-full py-3 rounded-xl font-black text-sm flex items-center justify-center gap-1.5 shadow-sm transition ${
+                  st.shields > 0
+                    ? 'bg-[#5C7488] hover:bg-[#4A6072] text-white'
+                    : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                }`}
+              >
+                🛡️ 使用 1 張盾牌（少跑 1 圈/1 分鐘）
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCompleteExerciseRun(stu)}
+                className="w-full py-3 rounded-xl bg-[#738A75] hover:bg-[#5F7561] text-white font-black text-sm flex items-center justify-center gap-1.5 shadow-sm transition"
+              >
+                ✅ 已完成多運動時間（消除 1 次）
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+      })()}
+
+      {/* 上課時直接點擊盾牌使用／註記彈窗 */}
+      {shieldTargetStudent && !isScreenLocked && (() => {
+        const stu = shieldTargetStudent;
+        const key = String(stu.number);
+        const st = getStat(key);
+        const usedToday = Number(todayRecord.students?.[key]?.usedShields) || 0;
+        return (
+          <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-3xl p-6 w-full max-w-sm shadow-2xl space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-lg font-black text-slate-800">
+                  🛡️ {stu.number}號 {stu.name} 榮譽盾牌
+                </h3>
+                <button type="button" onClick={() => setShieldTargetStudent(null)} className="p-1 text-slate-400 hover:text-slate-600">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="bg-[#ECEFF1] rounded-2xl p-3.5 border border-[#99A8B5] flex items-center justify-around text-center">
+                <div>
+                  <div className="text-[11px] font-bold text-slate-500">目前剩餘盾牌</div>
+                  <div className="text-xl font-black text-[#3F5364]">🛡️ ×{st.shields} 張</div>
+                </div>
+                <div className="w-px h-8 bg-[#CCD2D6]" />
+                <div>
+                  <div className="text-[11px] font-bold text-slate-500">{selectedDate} 已使用</div>
+                  <div className="text-xl font-black text-[#4F6151]">{usedToday} 張</div>
+                </div>
+              </div>
+              {st.runCount > 0 && (
+                <div className="text-xs font-bold text-[#855858] bg-[#F4ECEA] px-3 py-2 rounded-xl border border-[#C09D9B] text-center">
+                  目前多運動標準：<span className="font-black">{getExerciseLabel(st)}</span>（使用盾牌將自動同步少跑 1 圈/分）
+                </div>
+              )}
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={st.shields <= 0}
+                  onClick={() => handleDirectUseShield(stu)}
+                  className={`w-full py-3 rounded-xl font-black text-sm flex items-center justify-center gap-1.5 shadow-sm transition ${
+                    st.shields > 0
+                      ? 'bg-[#5C7488] hover:bg-[#4A6072] text-white'
+                      : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                  }`}
+                >
+                  🛡️ 登記使用掉 1 張盾牌（少跑步）
+                </button>
+                {usedToday > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleUndoDirectUseShield(stu)}
+                    className="w-full py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-black text-xs flex items-center justify-center gap-1 transition"
+                  >
+                    ↩️ 誤按復原：退回 1 張盾牌
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 老師編輯分天「請幫老師轉達」備忘錄彈窗 */}
       {showEditMemoModal && !isScreenLocked && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <form onSubmit={handleSaveTeacherMemo} className="bg-white rounded-3xl p-6 w-full max-w-lg shadow-2xl space-y-4">
@@ -1437,11 +1999,21 @@ function AttendanceBoard({
               </h3>
               <button type="button" onClick={() => setShowEditMemoModal(false)} className="p-1 text-slate-400 hover:text-slate-600"><X className="w-5 h-5" /></button>
             </div>
-            <p className="text-xs font-bold text-slate-500">
-              老師不在教室時，可先用手機輸入要交代同學做的事情；儲存後會即時同步到教室大屏的「📢 請幫老師轉達」按鈕中。
-            </p>
+            <div className="flex items-center justify-between gap-2 bg-slate-50 p-2.5 rounded-2xl border border-slate-200">
+              <span className="text-xs font-black text-slate-600">📅 指定顯示日期（分天儲存）：</span>
+              <input
+                type="date"
+                value={memoEditDate}
+                onChange={e => {
+                  const d = e.target.value;
+                  setMemoEditDate(d);
+                  setMemoDraft(dailyMemos[d]?.text || (d === getTodayStr() ? attendanceData?.teacherMemo?.text || '' : ''));
+                }}
+                className="bg-white border border-slate-300 rounded-xl px-3 py-1 text-xs font-black text-indigo-700 outline-none"
+              />
+            </div>
             <textarea
-              rows="6"
+              rows="5"
               autoFocus
               value={memoDraft}
               onChange={e => setMemoDraft(e.target.value)}
@@ -1467,6 +2039,7 @@ function AttendanceBoard({
         </div>
       )}
 
+      {/* 個別學生手動微調彈窗 */}
       {editingStudent && !isScreenLocked && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <form onSubmit={handleSaveEdit} className="bg-white rounded-3xl p-6 w-full max-w-sm shadow-2xl space-y-4">
@@ -1475,24 +2048,27 @@ function AttendanceBoard({
               <button type="button" onClick={() => setEditingStudent(null)} className="p-1 text-slate-400 hover:text-slate-600"><X className="w-5 h-5" /></button>
             </div>
             <div className="grid grid-cols-2 gap-3 text-sm">
-              <label className="block"><span className="font-bold text-slate-600">今日狀態</span>
+              <label className="block"><span className="font-bold text-slate-600">今日到校狀態</span>
                 <select value={editingStudent.status} onChange={e => setEditingStudent({ ...editingStudent, status: e.target.value })} className="mt-1 w-full rounded-xl border border-slate-200 p-2 font-bold">
-                  <option value="ontime">準時</option><option value="late">遲到</option><option value="leave">請假</option>
+                  <option value="ontime">準時</option>
+                  <option value="late">遲到</option>
+                  <option value="leave">請假（有告知）</option>
+                  <option value="truant">曠課（未告知）</option>
                 </select>
               </label>
-              <label className="block"><span className="font-bold text-slate-600">抵達時間</span>
-                <input type="time" value={editingStudent.time} onChange={e => setEditingStudent({ ...editingStudent, time: e.target.value })} className="mt-1 w-full rounded-xl border border-slate-200 p-2 font-bold" />
+              <label className="block"><span className="font-bold text-slate-600">到校時間（遲到用）</span>
+                <input type="time" value={editingStudent.time || ''} onChange={e => setEditingStudent({ ...editingStudent, time: e.target.value })} className="mt-1 w-full rounded-xl border border-slate-200 p-2 font-bold" />
               </label>
               <label className="block"><span className="font-bold text-slate-600">目前累積遲到</span>
                 <input type="number" min="0" value={editingStudent.accumulatedLate} onChange={e => setEditingStudent({ ...editingStudent, accumulatedLate: e.target.value })} className="mt-1 w-full rounded-xl border border-slate-200 p-2 font-bold" />
               </label>
-              <label className="block"><span className="font-bold text-slate-600">待跑 (🏃 N+3)</span>
+              <label className="block"><span className="font-bold text-slate-600">多運動次數 (🏃)</span>
                 <input type="number" min="0" value={editingStudent.runCount} onChange={e => setEditingStudent({ ...editingStudent, runCount: e.target.value })} className="mt-1 w-full rounded-xl border border-slate-200 p-2 font-bold" />
               </label>
               <label className="block"><span className="font-bold text-slate-600">連續準時 (0~2)</span>
                 <input type="number" min="0" max="2" value={editingStudent.streak} onChange={e => setEditingStudent({ ...editingStudent, streak: e.target.value })} className="mt-1 w-full rounded-xl border border-slate-200 p-2 font-bold" />
               </label>
-              <label className="block"><span className="font-bold text-slate-600">預存抵銷券 (🛡️)</span>
+              <label className="block"><span className="font-bold text-slate-600">榮譽盾牌 (🛡️)</span>
                 <input type="number" min="0" value={editingStudent.shields} onChange={e => setEditingStudent({ ...editingStudent, shields: e.target.value })} className="mt-1 w-full rounded-xl border border-slate-200 p-2 font-bold" />
               </label>
             </div>
@@ -1512,7 +2088,7 @@ function AttendanceBoard({
 }
 
 // ============================================================================
-// 模組 1B：後台早自習出缺勤與收件追蹤總覽 (AttendanceAdminReport)
+// 模組 1B：後台早自習出缺勤、多運動與盾牌折抵結算 (AttendanceAdminReport)
 // ============================================================================
 function AttendanceAdminReport({
   students, attendanceData, onUpdateAttendance, classTitle, showToast, openConfirm
@@ -1521,28 +2097,31 @@ function AttendanceAdminReport({
   const [filterMode, setFilterMode] = useState('all');
   const [sortBy, setSortBy] = useState('number');
   const [newColInput, setNewColInput] = useState('');
-  const [memoText, setMemoText] = useState(attendanceData?.teacherMemo?.text || '');
-
-  useEffect(() => {
-    setMemoText(attendanceData?.teacherMemo?.text || '');
-  }, [attendanceData?.teacherMemo?.text]);
+  const [memoDateInput, setMemoDateInput] = useState(getTodayStr());
+  const [memoText, setMemoText] = useState('');
 
   const records = attendanceData?.records || {};
   const stats = attendanceData?.stats || {};
-  const teacherMemo = attendanceData?.teacherMemo || { text: '', updatedAt: '' };
+  const dailyMemos = attendanceData?.dailyMemos || {};
   const collections = Array.isArray(attendanceData?.collections) ? attendanceData.collections : [];
   const activeCollections = collections.filter(c => !c.archived);
   const todayStr = getTodayStr();
   const todayRec = records[todayStr] || { settled: false, noContactBook: false, students: {} };
   const weekDates = useMemo(() => getWeekDates(todayStr), [todayStr]);
+  const weekdaysMonToFri = useMemo(() => weekDates.slice(0, 5), [weekDates]);
   const thisMonthPrefix = todayStr.slice(0, 7);
+
+  useEffect(() => {
+    const existing = dailyMemos[memoDateInput]?.text || (memoDateInput === todayStr ? attendanceData?.teacherMemo?.text || '' : '');
+    setMemoText(existing);
+  }, [memoDateInput, dailyMemos, attendanceData?.teacherMemo?.text, todayStr]);
 
   // 今日聯絡簿未交名單
   const todayUnsubmittedContact = useMemo(() => {
     if (todayRec.noContactBook) return [];
     return students.filter(s => {
       const info = todayRec.students?.[String(s.number)];
-      return info?.status !== 'leave' && !info?.contactBookSubmitted;
+      return info?.status !== 'leave' && info?.status !== 'truant' && !info?.contactBookSubmitted;
     });
   }, [students, todayRec]);
 
@@ -1612,21 +2191,36 @@ function AttendanceAdminReport({
     const clean = memoText.trim();
     const nowTime = new Date();
     const hm = `${String(nowTime.getHours()).padStart(2, '0')}:${String(nowTime.getMinutes()).padStart(2, '0')}`;
-    onUpdateAttendance({
-      ...attendanceData,
-      teacherMemo: {
-        text: clean,
-        updatedAt: clean ? `${nowTime.toLocaleDateString('zh-TW')} ${hm}` : ''
-      }
-    });
-    showToast(clean ? '📢 已更新「請幫老師轉達」備忘錄並同步教室大屏！' : '🗑️ 已清空老師轉達備忘錄');
+    const updatedAt = clean ? `${nowTime.toLocaleDateString('zh-TW')} ${hm}` : '';
+    const nextDailyMemos = { ...dailyMemos };
+    if (clean) {
+      nextDailyMemos[memoDateInput] = { text: clean, updatedAt };
+    } else {
+      delete nextDailyMemos[memoDateInput];
+    }
+    const nextPayload = { ...attendanceData, dailyMemos: nextDailyMemos };
+    if (memoDateInput === todayStr) {
+      nextPayload.teacherMemo = { text: clean, updatedAt };
+    }
+    onUpdateAttendance(nextPayload);
+    showToast(clean ? `📢 已儲存【${memoDateInput}】轉達備忘錄並同步教室大屏！` : `🗑️ 已清空【${memoDateInput}】轉達備忘錄`);
   };
+
+  const recordedMemosList = useMemo(() => {
+    const merged = { ...dailyMemos };
+    if (attendanceData?.teacherMemo?.text && !merged[todayStr]) {
+      merged[todayStr] = attendanceData.teacherMemo;
+    }
+    return Object.entries(merged)
+      .filter(([, obj]) => obj?.text)
+      .sort((a, b) => b[0].localeCompare(a[0]));
+  }, [dailyMemos, attendanceData?.teacherMemo, todayStr]);
 
   const studentSummaries = useMemo(() => {
     return students.map(s => {
       const key = String(s.number);
-      const st = { accumulatedLate: 0, runCount: 0, streak: 0, shields: 0, ...(stats[key] || {}) };
-      let weekLate = 0, monthLate = 0, totalLate = 0, totalLeave = 0, weekContact = 0, totalContact = 0;
+      const st = { accumulatedLate: 0, runCount: 0, streak: 0, shields: 0, shieldDiscount: 0, ...(stats[key] || {}) };
+      let weekLate = 0, monthLate = 0, totalLate = 0, totalLeave = 0, totalTruant = 0, weekContact = 0, totalContact = 0;
 
       Object.entries(records).forEach(([dateKey, dayRec]) => {
         const info = dayRec?.students?.[key];
@@ -1636,8 +2230,10 @@ function AttendanceAdminReport({
           if (dateKey.startsWith(thisMonthPrefix)) monthLate += 1;
         } else if (info?.status === 'leave') {
           totalLeave += 1;
+        } else if (info?.status === 'truant') {
+          totalTruant += 1;
         }
-        if (!dayRec?.noContactBook && info?.status !== 'leave') {
+        if (!dayRec?.noContactBook && info?.status !== 'leave' && info?.status !== 'truant') {
           const isUnfinished = info ? (info.contactBookSubmitted === false || info.contactBookMissing === true) : false;
           if (isUnfinished) {
             totalContact += 1;
@@ -1646,7 +2242,7 @@ function AttendanceAdminReport({
         }
       });
 
-      return { ...s, ...st, weekLate, monthLate, totalLate, totalLeave, weekContact, totalContact };
+      return { ...s, ...st, weekLate, monthLate, totalLate, totalLeave, totalTruant, weekContact, totalContact };
     });
   }, [students, records, stats, weekDates, thisMonthPrefix]);
 
@@ -1668,34 +2264,90 @@ function AttendanceAdminReport({
         const stuMap = dayRec?.students || {};
         const lates = [];
         const leaves = [];
+        const truants = [];
         const unsubmittedContacts = [];
         students.forEach(stu => {
           const info = stuMap[String(stu.number)];
           const label = `${stu.number}號 ${stu.name}`;
-          if (info?.status === 'late') lates.push({ label, time: info.time || '' });
+          if (info?.status === 'late') lates.push(info.time ? `${label}(${info.time}到校)` : `${label}(未登記到校)`);
           if (info?.status === 'leave') leaves.push(label);
-          if (!dayRec?.noContactBook && info?.status !== 'leave' && !info?.contactBookSubmitted) {
+          if (info?.status === 'truant') truants.push(label);
+          if (!dayRec?.noContactBook && info?.status !== 'leave' && info?.status !== 'truant' && !info?.contactBookSubmitted) {
             unsubmittedContacts.push(label);
           }
         });
-        return { dateKey, settled: !!dayRec?.settled, noContactBook: !!dayRec?.noContactBook, lates, leaves, contacts: unsubmittedContacts };
+        const memoInfo = dailyMemos[dateKey] || (dateKey === todayStr ? attendanceData?.teacherMemo : null);
+        return {
+          dateKey,
+          settled: !!dayRec?.settled,
+          noContactBook: !!dayRec?.noContactBook,
+          lates,
+          leaves,
+          truants,
+          contacts: unsubmittedContacts,
+          memoText: memoInfo?.text || ''
+        };
       });
-  }, [records, students]);
+  }, [records, students, dailyMemos, todayStr, attendanceData?.teacherMemo]);
 
   const totalPendingRuns = studentSummaries.reduce((acc, s) => acc + s.runCount, 0);
   const runnersList = studentSummaries.filter(s => s.runCount > 0);
   const totalWeekLates = studentSummaries.reduce((acc, s) => acc + s.weekLate, 0);
   const totalShieldHolders = studentSummaries.filter(s => s.shields > 0).length;
 
-  const handleClearRun = (stu) => {
-    openConfirm(`確定核銷 ${stu.number}號 ${stu.name} 已完成 1 趟「🏃 N+3」跑操場嗎？`, () => {
-      const key = String(stu.number);
-      const prevSt = { accumulatedLate: 0, runCount: 0, streak: 0, shields: 0, ...(stats[key] || {}) };
+  const handleUseShieldForRun = (stu) => {
+    const key = String(stu.number);
+    const prevSt = { accumulatedLate: 0, runCount: 0, streak: 0, shields: 0, shieldDiscount: 0, ...(stats[key] || {}) };
+    if (prevSt.shields <= 0 || prevSt.runCount <= 0) return;
+    const nextShields = prevSt.shields - 1;
+    const nextDiscount = (Number(prevSt.shieldDiscount) || 0) + 1;
+    if (nextDiscount >= 3) {
       onUpdateAttendance({
         ...attendanceData,
-        stats: { ...stats, [key]: { ...prevSt, runCount: Math.max(0, prevSt.runCount - 1) } }
+        stats: { ...stats, [key]: { ...prevSt, shields: nextShields, runCount: Math.max(0, prevSt.runCount - 1), shieldDiscount: 0 } }
       });
-      showToast(`✅ 已核銷 ${stu.number}號 ${stu.name} 的 1 趟 N+3`);
+      showToast(`🛡️ ${stu.number}號 ${stu.name} 使用 3 張盾牌全數折抵免跑 1 次！`);
+    } else {
+      onUpdateAttendance({
+        ...attendanceData,
+        stats: { ...stats, [key]: { ...prevSt, shields: nextShields, shieldDiscount: nextDiscount } }
+      });
+      showToast(`🛡️ ${stu.number}號 ${stu.name} 已使用 1 張盾牌，少跑 1 圈/分（目前 N+${3 - nextDiscount}）`);
+    }
+  };
+
+  const handleBatchRedeemShields = () => {
+    const eligible = runnersList.filter(s => s.shields > 0);
+    if (eligible.length === 0) return;
+    openConfirm(`確定為目前 ${eligible.length} 位持有盾牌的多運動同學，每人各使用 1 張 🛡️ 盾牌少跑 1 圈/分嗎？`, () => {
+      const nextStats = { ...stats };
+      eligible.forEach(s => {
+        const key = String(s.number);
+        const prevSt = { accumulatedLate: 0, runCount: 0, streak: 0, shields: 0, shieldDiscount: 0, ...(nextStats[key] || {}) };
+        if (prevSt.shields > 0 && prevSt.runCount > 0) {
+          const nextShields = prevSt.shields - 1;
+          const nextDiscount = (Number(prevSt.shieldDiscount) || 0) + 1;
+          if (nextDiscount >= 3) {
+            nextStats[key] = { ...prevSt, shields: nextShields, runCount: Math.max(0, prevSt.runCount - 1), shieldDiscount: 0 };
+          } else {
+            nextStats[key] = { ...prevSt, shields: nextShields, shieldDiscount: nextDiscount };
+          }
+        }
+      });
+      onUpdateAttendance({ ...attendanceData, stats: nextStats });
+      showToast(`🛡️ 已為 ${eligible.length} 位同學折抵 1 張盾牌！`);
+    });
+  };
+
+  const handleClearRun = (stu) => {
+    openConfirm(`確定核銷 ${stu.number}號 ${stu.name} 已完成 1 次「🏃 ${getExerciseLabel(stu)}」多運動時間嗎？`, () => {
+      const key = String(stu.number);
+      const prevSt = { accumulatedLate: 0, runCount: 0, streak: 0, shields: 0, shieldDiscount: 0, ...(stats[key] || {}) };
+      onUpdateAttendance({
+        ...attendanceData,
+        stats: { ...stats, [key]: { ...prevSt, runCount: Math.max(0, prevSt.runCount - 1), shieldDiscount: 0 } }
+      });
+      showToast(`✅ 已核銷 ${stu.number}號 ${stu.name} 的 1 次多運動時間`);
     });
   };
 
@@ -1709,10 +2361,11 @@ function AttendanceAdminReport({
   };
 
   const handleExportSummary = () => {
-    const headers = ['座號', '姓名', '性別', '本週遲到', '本月遲到', '累計遲到總次數', '目前未抵銷遲到', '待跑(N+3)趟數', '連續準時', '預存盾牌', '本週聯絡簿未交', '累計聯絡簿未交', '累計請假'];
+    const headers = ['座號', '姓名', '性別', '本週遲到', '本月遲到', '累計遲到總次數', '目前未抵銷遲到', '多運動次數', '目前圈數標準', '連續準時', '預存盾牌', '本週聯絡簿未交', '累計聯絡簿未交', '累計請假(有告知)', '累計曠課(未告知)'];
     const rows = studentSummaries.map(s => [
       s.number, s.name, s.gender, s.weekLate, s.monthLate, s.totalLate,
-      s.accumulatedLate, s.runCount, s.streak, s.shields, s.weekContact, s.totalContact, s.totalLeave
+      s.accumulatedLate, s.runCount, s.runCount > 0 ? getExerciseLabel(s) : '-',
+      s.streak, s.shields, s.weekContact, s.totalContact, s.totalLeave, s.totalTruant
     ]);
     downloadCSV(`${classTitle}_早自習出缺勤總表_${todayStr}.csv`, headers, rows);
     showToast('📥 已匯出全班出缺勤總表 CSV');
@@ -1720,45 +2373,177 @@ function AttendanceAdminReport({
 
   return (
     <div className="space-y-5">
-      {/* 老師手機快速留言區：請幫老師轉達備忘錄 */}
-      <form onSubmit={handleSaveAdminMemo} className="bg-white rounded-3xl p-5 border-2 border-[#C09D9B] shadow-sm space-y-3">
+      {/* 下課後多運動 ＆ 盾牌折抵結算區 */}
+      <div className="bg-white rounded-3xl p-5 border-2 border-[#C09D9B] shadow-sm space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-base font-black text-slate-800 flex items-center gap-2">
-              📢 「請幫老師轉達」遠端備忘錄
+              🏃 下課後多運動 ＆ 盾牌折抵結算區 ({runnersList.length} 人)
             </h3>
-            <p className="text-xs font-bold text-slate-400">
-              老師不在教室時可先在此輸入交代事項，教室大屏點選「📢 請幫老師轉達」就會即時顯示！
-              {teacherMemo.updatedAt && <span className="ml-2 text-[#976666]">（上次更新：{teacherMemo.updatedAt}）</span>}
+            <p className="text-xs font-bold text-slate-500">
+              連續 3 天準時可獲 1 張 🛡️ 盾牌；上完課後可幫有盾牌的同學使用盾牌少跑 1 圈/分，無盾牌者須跑滿標準並點「已跑完」核銷。
             </p>
           </div>
-          <div className="flex items-center gap-2">
-            {memoText && (
-              <button
-                type="button"
-                onClick={() => {
-                  setMemoText('');
-                  onUpdateAttendance({ ...attendanceData, teacherMemo: { text: '', updatedAt: '' } });
-                  showToast('🗑️ 已清空老師轉達備忘錄');
-                }}
-                className="px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 font-bold text-xs"
-              >
-                清空
-              </button>
-            )}
-            <button type="submit" className="px-4 py-1.5 rounded-xl bg-[#976666] hover:bg-[#7F5252] text-white font-black text-xs shadow-sm">
-              儲存並同步大屏
+          {runnersList.some(s => s.shields > 0) && (
+            <button
+              onClick={handleBatchRedeemShields}
+              className="px-4 py-2 rounded-xl bg-[#5C7488] hover:bg-[#4A6072] text-white font-black text-xs shadow-sm transition"
+            >
+              🛡️ 一鍵幫有盾牌者各折抵 1 圈/分
             </button>
-          </div>
+          )}
         </div>
-        <textarea
-          rows="3"
-          value={memoText}
-          onChange={e => setMemoText(e.target.value)}
-          placeholder="輸入要交代學生做的事情（例如：早自習先寫數學習作、考卷交給小老師、老師開會完會進教室...）"
-          className="w-full bg-slate-50 border border-slate-200 rounded-2xl p-3 text-sm font-bold outline-none focus:border-[#976666]"
-        />
-      </form>
+
+        {runnersList.length === 0 ? (
+          <div className="text-xs font-black text-[#4F6151] bg-[#EEF2EE] p-3.5 rounded-2xl border border-[#CCD2CC]">
+            🎉 目前沒有需要多運動的同學，全班表現很棒！
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {runnersList.map(s => {
+              const hasShield = s.shields > 0;
+              return (
+                <div
+                  key={s.id}
+                  className={`p-3.5 rounded-2xl border-2 space-y-2.5 ${
+                    hasShield ? 'bg-[#ECEFF1] border-[#99A8B5]' : 'bg-[#F5ECEC] border-[#C09D9B]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-black text-sm text-slate-800">
+                      {s.number}號 {s.name}
+                    </div>
+                    <span className="px-2 py-0.5 rounded-lg bg-[#976666] text-white text-xs font-black">
+                      🏃 {getExerciseLabel(s)}{s.runCount > 1 ? ` ×${s.runCount}` : ''}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-xs font-black">
+                    {hasShield ? (
+                      <span className="text-[#3F5364]">🛡️ 持有 {s.shields} 張盾牌（可折抵）</span>
+                    ) : (
+                      <span className="text-[#8A5B5B]">🚨 無盾牌（遲到須跑滿 N+3）</span>
+                    )}
+                    <span className="text-slate-500">本週遲到 {s.weekLate} 次</span>
+                  </div>
+                  <div className="flex gap-2">
+                    {hasShield && (
+                      <button
+                        onClick={() => handleUseShieldForRun(s)}
+                        className="flex-1 py-1.5 px-2.5 rounded-xl bg-[#5C7488] hover:bg-[#4A6072] text-white font-black text-xs shadow-sm transition"
+                      >
+                        🛡️ 使用 1 張盾牌
+                      </button>
+                    )}
+                    <button
+                      onClick={() => handleClearRun(s)}
+                      className="flex-1 py-1.5 px-2.5 rounded-xl bg-[#738A75] hover:bg-[#5F7561] text-white font-black text-xs shadow-sm transition"
+                    >
+                      ✅ 已跑完
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* 分天「請幫老師轉達」備忘錄管理與週記錄檢核 */}
+      <div className="bg-white rounded-3xl p-5 border-2 border-[#DBD2C9] shadow-sm space-y-4">
+        <form onSubmit={handleSaveAdminMemo} className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-base font-black text-slate-800 flex items-center gap-2">
+                📢 「請幫老師轉達」分天備忘錄管理
+              </h3>
+              <p className="text-xs font-bold text-slate-400">
+                依日期分開儲存，儲存後教室大屏切換到該日即直接展開顯示！
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="date"
+                value={memoDateInput}
+                onChange={e => setMemoDateInput(e.target.value)}
+                className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-black text-indigo-700 outline-none"
+              />
+              {memoText && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMemoText('');
+                    const nextDailyMemos = { ...dailyMemos };
+                    delete nextDailyMemos[memoDateInput];
+                    const nextPayload = { ...attendanceData, dailyMemos: nextDailyMemos };
+                    if (memoDateInput === todayStr) nextPayload.teacherMemo = { text: '', updatedAt: '' };
+                    onUpdateAttendance(nextPayload);
+                    showToast(`🗑️ 已清空【${memoDateInput}】轉達備忘錄`);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 font-bold text-xs"
+                >
+                  清空該日
+                </button>
+              )}
+              <button type="submit" className="px-4 py-1.5 rounded-xl bg-[#976666] hover:bg-[#7F5252] text-white font-black text-xs shadow-sm">
+                儲存【{memoDateInput}】備忘錄
+              </button>
+            </div>
+          </div>
+
+          <textarea
+            rows="3"
+            value={memoText}
+            onChange={e => setMemoText(e.target.value)}
+            placeholder={`輸入 ${memoDateInput} 要交代學生做的事情（例如：早自習先寫數學習作、考卷交給小老師、老師開會完會進教室...）`}
+            className="w-full bg-slate-50 border border-slate-200 rounded-2xl p-3 text-sm font-bold outline-none focus:border-[#976666]"
+          />
+        </form>
+
+        {/* 本週備忘錄狀態燈號 ＋ 歷史清單 */}
+        <div className="pt-3 border-t border-slate-100 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-black text-slate-600">🗓️ 本週備忘錄記錄燈號（點擊日期可切換編輯）：</span>
+            <div className="flex flex-wrap gap-1.5">
+              {weekdaysMonToFri.map((d, idx) => {
+                const hasMemo = Boolean(dailyMemos[d]?.text || (d === todayStr && attendanceData?.teacherMemo?.text));
+                return (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => setMemoDateInput(d)}
+                    className={`px-2.5 py-1 rounded-xl text-xs font-black border transition ${
+                      memoDateInput === d
+                        ? 'border-indigo-600 bg-indigo-50 text-indigo-800'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    週{WEEKDAY_LABELS[idx]} ({d.slice(5)}) {hasMemo ? '✅' : '⚪'}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {recordedMemosList.length > 0 && (
+            <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+              <div className="text-xs font-black text-slate-500">🗂️ 已記錄的每日備忘錄清單（共 {recordedMemosList.length} 天）：</div>
+              {recordedMemosList.map(([d, obj]) => (
+                <div
+                  key={d}
+                  onClick={() => setMemoDateInput(d)}
+                  className="p-2.5 rounded-xl bg-slate-50 hover:bg-indigo-50/40 border border-slate-200 cursor-pointer flex items-start justify-between gap-3 text-xs"
+                >
+                  <div className="min-w-0">
+                    <span className="font-black text-[#835555] mr-2">📅 {d}</span>
+                    <span className="font-bold text-slate-700 whitespace-pre-wrap">{obj.text}</span>
+                  </div>
+                  {obj.updatedAt && <span className="text-[10px] font-bold text-slate-400 shrink-0">{obj.updatedAt}</span>}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
 
       {/* 後台待辦收件與聯絡簿未交提醒中心 */}
       <div className="bg-white rounded-3xl p-5 border-2 border-[#C7B9A9] shadow-sm space-y-4">
@@ -1783,7 +2568,6 @@ function AttendanceAdminReport({
           </form>
         </div>
 
-        {/* 今日聯絡簿未交區塊 */}
         <div className="p-3.5 rounded-2xl bg-[#F4EFE8] border border-[#DBD2C9]">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <span className="text-xs font-black text-[#6B5C4D]">
@@ -1810,7 +2594,6 @@ function AttendanceAdminReport({
           )}
         </div>
 
-        {/* 各項收件追蹤清單 */}
         {activeCollections.length > 0 && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {activeCollections.map(col => {
@@ -1856,8 +2639,8 @@ function AttendanceAdminReport({
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div className="bg-white rounded-3xl p-4 border-2 border-orange-200 shadow-sm">
-          <div className="text-xs font-black text-orange-600">🏃 待跑操場 (N+3)</div>
-          <div className="text-3xl font-black text-slate-800 mt-1">{totalPendingRuns} <span className="text-sm font-bold text-slate-400">趟（{runnersList.length} 人）</span></div>
+          <div className="text-xs font-black text-orange-600">🏃 待多運動人次</div>
+          <div className="text-3xl font-black text-slate-800 mt-1">{totalPendingRuns} <span className="text-sm font-bold text-slate-400">次（{runnersList.length} 人）</span></div>
         </div>
         <div className="bg-white rounded-3xl p-4 border-2 border-rose-200 shadow-sm">
           <div className="text-xs font-black text-rose-600">⏰ 本週遲到人次</div>
@@ -1868,28 +2651,10 @@ function AttendanceAdminReport({
           <div className="text-3xl font-black text-slate-800 mt-1">{todayRec.noContactBook ? '免收' : todayUnsubmittedContact.length} <span className="text-sm font-bold text-slate-400">{todayRec.noContactBook ? '' : '人'}</span></div>
         </div>
         <div className="bg-white rounded-3xl p-4 border-2 border-indigo-200 shadow-sm">
-          <div className="text-xs font-black text-indigo-600">🛡️ 擁有預存抵銷券</div>
+          <div className="text-xs font-black text-indigo-600">🛡️ 擁有榮譽盾牌</div>
           <div className="text-3xl font-black text-slate-800 mt-1">{totalShieldHolders} <span className="text-sm font-bold text-slate-400">位同學</span></div>
         </div>
       </div>
-
-      {runnersList.length > 0 && (
-        <div className="bg-orange-50/90 border-2 border-orange-200 rounded-3xl p-4">
-          <div className="text-xs font-black text-orange-800 mb-2">🏃 目前待跑操場 (N+3) 名單（點擊直接核銷 1 趟）</div>
-          <div className="flex flex-wrap gap-2">
-            {runnersList.map(s => (
-              <button
-                key={s.id}
-                onClick={() => handleClearRun(s)}
-                className="px-3 py-1.5 rounded-xl bg-white hover:bg-orange-500 hover:text-white border-2 border-orange-300 text-orange-800 font-black text-xs shadow-sm transition flex items-center gap-1.5"
-              >
-                <span>{s.number}號 {s.name}</span>
-                <span className="px-1.5 py-0.5 rounded-md bg-orange-500 text-white text-[11px]">N+3 ×{s.runCount}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
 
       <div className="bg-white rounded-3xl shadow-sm border border-slate-200/80 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1902,12 +2667,12 @@ function AttendanceAdminReport({
               <>
                 <select value={filterMode} onChange={e => setFilterMode(e.target.value)} className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-black text-slate-700 outline-none">
                   <option value="all">顯示全部學生</option>
-                  <option value="alert">只看有遲到／待跑</option>
+                  <option value="alert">只看有遲到／多運動</option>
                   <option value="contact">只看有聯絡簿未交</option>
                 </select>
                 <select value={sortBy} onChange={e => setSortBy(e.target.value)} className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-black text-slate-700 outline-none">
                   <option value="number">依座號排序</option>
-                  <option value="run">依待跑(N+3)優先</option>
+                  <option value="run">依多運動優先</option>
                   <option value="weekLate">依本週遲到優先</option>
                 </select>
               </>
@@ -1928,11 +2693,11 @@ function AttendanceAdminReport({
                   <th className="p-3 text-center">本週遲到</th>
                   <th className="p-3 text-center">本月遲到</th>
                   <th className="p-3 text-center">目前累積</th>
-                  <th className="p-3 text-center">待跑 (N+3)</th>
+                  <th className="p-3 text-center">多運動時間</th>
                   <th className="p-3 text-center">連續準時</th>
-                  <th className="p-3 text-center">預存盾牌</th>
+                  <th className="p-3 text-center">榮譽盾牌</th>
                   <th className="p-3 text-center">本週/累計聯絡簿未交</th>
-                  <th className="p-3 text-center">累計請假</th>
+                  <th className="p-3 text-center">請假 / 曠課</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-bold text-slate-700">
@@ -1953,8 +2718,8 @@ function AttendanceAdminReport({
                     </td>
                     <td className="p-3 text-center">
                       {s.runCount > 0 ? (
-                        <button onClick={() => handleClearRun(s)} title="點擊核銷 1 趟" className="px-2.5 py-1 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-black shadow-sm">
-                          🏃 N+3 ×{s.runCount}
+                        <button onClick={() => handleClearRun(s)} title="點擊核銷 1 次" className="px-2.5 py-1 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-black shadow-sm">
+                          🏃 {getExerciseLabel(s)}{s.runCount > 1 ? ` ×${s.runCount}` : ''}
                         </button>
                       ) : <span className="text-slate-300">-</span>}
                     </td>
@@ -1967,7 +2732,11 @@ function AttendanceAdminReport({
                         <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-xs font-black">📓 {s.weekContact} / {s.totalContact}</span>
                       ) : <span className="text-slate-300">0</span>}
                     </td>
-                    <td className="p-3 text-center text-violet-600">{s.totalLeave || '-'}</td>
+                    <td className="p-3 text-center text-xs">
+                      <span className="text-violet-600">{s.totalLeave || 0}</span>
+                      <span className="text-slate-300 mx-1">/</span>
+                      <span className={s.totalTruant > 0 ? 'text-[#8C533E] font-black' : 'text-slate-400'}>{s.totalTruant || 0}</span>
+                    </td>
                   </tr>
                 ))}
                 {filteredSummaries.length === 0 && (
@@ -1984,7 +2753,7 @@ function AttendanceAdminReport({
             {dailyList.map(day => (
               <div key={day.dateKey} className="p-4 rounded-2xl border-2 border-slate-200/80 bg-slate-50/50 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-black text-sm text-slate-800">📅 {day.dateKey}</span>
                     <span className={`px-2 py-0.5 rounded-full text-[11px] font-black ${day.settled ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}`}>
                       {day.settled ? '✅ 已結算' : '⏳ 尚未結算'}
@@ -1992,19 +2761,34 @@ function AttendanceAdminReport({
                     {day.noContactBook && (
                       <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-[#EEF2EE] text-[#4F6151]">🌿 免收聯絡簿</span>
                     )}
+                    {day.memoText && (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-[#F5ECEC] text-[#835555]">📢 已記備忘錄</span>
+                    )}
                   </div>
                   <button onClick={() => handleDeleteDayRecord(day.dateKey)} className="text-xs font-bold text-slate-400 hover:text-rose-600 flex items-center gap-1">
                     <Trash2 className="w-3.5 h-3.5" /> 刪除此日
                   </button>
                 </div>
+                {day.memoText && (
+                  <div className="bg-[#FAF8F5] border border-[#C09D9B] rounded-xl p-2.5 text-xs font-bold text-[#3F454A] whitespace-pre-wrap">
+                    📢 轉達備忘錄：{day.memoText}
+                  </div>
+                )}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs font-bold">
                   <div className="bg-white p-2.5 rounded-xl border border-rose-100">
                     <div className="text-rose-600 font-black mb-1">⏰ 遲到 ({day.lates.length})</div>
-                    <div className="text-slate-700">{day.lates.length > 0 ? day.lates.map(l => `${l.label}${l.time ? `(${l.time})` : ''}`).join('、') : '全員準時 🎉'}</div>
+                    <div className="text-slate-700">{day.lates.length > 0 ? day.lates.join('、') : '全員準時 🎉'}</div>
                   </div>
                   <div className="bg-white p-2.5 rounded-xl border border-violet-100">
-                    <div className="text-violet-600 font-black mb-1">🏥 請假 ({day.leaves.length})</div>
-                    <div className="text-slate-700">{day.leaves.length > 0 ? day.leaves.join('、') : '無'}</div>
+                    <div className="text-violet-600 font-black mb-1">🏥 請假 / 🚨 曠課 ({day.leaves.length + day.truants.length})</div>
+                    <div className="text-slate-700">
+                      {day.leaves.length === 0 && day.truants.length === 0
+                        ? '無'
+                        : [
+                            day.leaves.length > 0 ? `請假：${day.leaves.join('、')}` : '',
+                            day.truants.length > 0 ? `曠課：${day.truants.join('、')}` : ''
+                          ].filter(Boolean).join(' ｜ ')}
+                    </div>
                   </div>
                   <div className="bg-white p-2.5 rounded-xl border border-amber-100">
                     <div className="text-amber-700 font-black mb-1">📓 聯絡簿未交 ({day.noContactBook ? '免收' : day.contacts.length})</div>
@@ -2970,7 +3754,7 @@ export default function App() {
           display: block !important;
         }
 
-        /* 莫蘭迪柔霧色票全站主題 (#999EA2 #93939B #CCD2CC #DBD2C9 #976666 #C09D9B #BEBEBE #7A848D #A9B7AA #DBD4C6) */
+        /* 莫蘭迪柔霧色票全站主題 */
         .morandi-theme .bg-white { background-color: #FAF9F6; }
         .morandi-theme .bg-slate-50 { background-color: #F2EFEA; }
         .morandi-theme .bg-slate-100 { background-color: #E7E3DC; }
@@ -2980,7 +3764,6 @@ export default function App() {
         .morandi-theme .border-slate-200\\/80 { border-color: #DBD2C9; }
         .morandi-theme .border-slate-300 { border-color: #BEBEBE; }
 
-        /* 主色系 (Indigo -> #7A848D 霧藍灰) */
         .morandi-theme .bg-indigo-600 { background-color: #7A848D; }
         .morandi-theme .hover\\:bg-indigo-700:hover { background-color: #67717A; }
         .morandi-theme .bg-indigo-50,
@@ -2998,7 +3781,6 @@ export default function App() {
         .morandi-theme .border-indigo-600 { border-color: #7A848D; }
         .morandi-theme .border-l-indigo-500 { border-left-color: #7A848D; }
 
-        /* 霧藍 / 男生色系 (Sky -> #999EA2 / #7A848D) */
         .morandi-theme .bg-sky-50,
         .morandi-theme .bg-sky-50\\/50 { background-color: #EDF0F2; }
         .morandi-theme .bg-sky-100 { background-color: #DFE4E8; }
@@ -3009,7 +3791,6 @@ export default function App() {
         .morandi-theme .border-sky-300,
         .morandi-theme .border-sky-400 { border-color: #999EA2; }
 
-        /* 乾燥玫瑰粉 / 女生色系 (Pink -> #C09D9B) */
         .morandi-theme .bg-pink-50,
         .morandi-theme .bg-pink-50\\/50 { background-color: #F6EFEF; }
         .morandi-theme .bg-pink-100 { background-color: #ECDFDE; }
@@ -3019,7 +3800,6 @@ export default function App() {
         .morandi-theme .border-pink-300,
         .morandi-theme .border-pink-400 { border-color: #C09D9B; }
 
-        /* 莫蘭迪磚紅 / 遲到與警示色系 (Rose / Orange -> #976666 / #C09D9B) */
         .morandi-theme .bg-rose-50,
         .morandi-theme .bg-rose-50\\/50,
         .morandi-theme .bg-rose-50\\/70 { background-color: #F5ECEC; }
@@ -3045,7 +3825,6 @@ export default function App() {
         .morandi-theme .border-orange-200,
         .morandi-theme .border-orange-300 { border-color: #C09D9B; }
 
-        /* 莫蘭迪鼠尾草綠 / 成功與掃地色系 (Emerald / Teal -> #A9B7AA / #CCD2CC) */
         .morandi-theme .bg-emerald-50,
         .morandi-theme .bg-emerald-50\\/60,
         .morandi-theme .bg-emerald-50\\/70,
@@ -3067,7 +3846,6 @@ export default function App() {
         .morandi-theme .border-emerald-500,
         .morandi-theme .border-teal-500 { border-color: #A9B7AA; }
 
-        /* 莫蘭迪燕麥米 / 聯絡簿與提醒色系 (Amber -> #DBD2C9 / #DBD4C6) */
         .morandi-theme .bg-amber-50,
         .morandi-theme .bg-amber-50\\/30 { background-color: #F4EFE8; }
         .morandi-theme .bg-amber-100 { background-color: #E7DFD5; }
@@ -3080,7 +3858,6 @@ export default function App() {
         .morandi-theme .border-amber-300,
         .morandi-theme .border-amber-400 { border-color: #C7B9A9; }
 
-        /* 莫蘭迪薰衣草灰 / 請假與排斥色系 (Violet / Purple -> #93939B) */
         .morandi-theme .bg-violet-50,
         .morandi-theme .bg-purple-50 { background-color: #EFEFF2; }
         .morandi-theme .bg-purple-600 { background-color: #93939B; }
@@ -3090,7 +3867,6 @@ export default function App() {
         .morandi-theme .border-purple-200,
         .morandi-theme .border-purple-600 { border-color: #93939B; }
 
-        /* 漸層按鈕柔和化 */
         .morandi-theme .from-indigo-600.to-sky-600,
         .morandi-theme .from-indigo-600.to-sky-500 {
           background-image: linear-gradient(to right, #7A848D, #93939B);
@@ -3411,7 +4187,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="w-full px-4 sm:px-6 py-5">
+      <main className="w-full px-4 sm:px-6 py-4">
         {/* ================= 1. 早自習點名 ================= */}
         {activeTab === 'attendance' && (
           <AttendanceBoard
