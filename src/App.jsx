@@ -167,6 +167,17 @@ const LEAVE_TYPES = [
 
 const getLeaveLabel = (rec) => (rec?.leaveType ? rec.leaveType : '請假');
 
+// 學校每日出缺勤速報表 Google Form 設定
+const REPORT_FORM_URL =
+  'https://docs.google.com/forms/d/e/1FAIpQLSfrb4TISuryaiRgm7a7NthRVvRGzvwFIF41_YbRZYBOUS7GZw/formResponse';
+
+const REPORT_FIELD_MAP = {
+  sick:     ['entry.1592710873', 'entry.205121777',  'entry.781862585',  'entry.846869591'],
+  personal: ['entry.1074637056', 'entry.1558051481', 'entry.1205964981', 'entry.1174329788'],
+  official: ['entry.484670246',  'entry.1767728554', 'entry.1129396333', 'entry.2117888423'],
+  absent:   ['entry.461745230',  'entry.1248117915', 'entry.327970436',  'entry.564915']
+};
+
 const downloadCSV = (filename, headers, rows) => {
   const escapeCell = (c) => `"${String(c ?? '').replace(/"/g, '""')}"`;
   const csv = '\uFEFF' + [headers, ...rows].map(r => r.map(escapeCell).join(',')).join('\n');
@@ -338,6 +349,9 @@ function AttendanceBoard({
   // 收件追蹤狀態
   const [activeCollectionId, setActiveCollectionId] = useState(null);
   const [newCollectionTitle, setNewCollectionTitle] = useState('');
+
+  // 速報表送出狀態 ('idle' | 'sending' | 'done' | 'error')
+  const [reportStatus, setReportStatus] = useState('idle');
 
   // 幸運抽籤狀態與動畫控制
   const [showDrawModal, setShowDrawModal] = useState(false);
@@ -880,6 +894,79 @@ function AttendanceBoard({
     showToast('📥 已匯出點名統計 CSV');
   };
 
+  // 自動整理當日各假別與曠課座號（供一鍵送出速報表使用）
+  const reportLists = useMemo(() => {
+    const sick = [];
+    const personal = [];
+    const official = [];
+    const absent = [];
+    students.forEach(s => {
+      const rec = todayRecord.students?.[String(s.number)];
+      if (!rec) return;
+      if (rec.status === 'leave') {
+        if (rec.leaveType === '病假') sick.push(s.number);
+        else if (rec.leaveType === '公假') official.push(s.number);
+        else personal.push(s.number);
+      } else if (rec.status === 'truant') {
+        absent.push(s.number);
+      }
+    });
+    return { sick, personal, official, absent };
+  }, [students, todayRecord]);
+
+  // 一鍵送出每日出缺勤速報表至 Google 表單（無需解鎖即可使用）
+  const handleSubmitSpeedReport = () => {
+    if (reportStatus === 'sending') return;
+    const numMatch = String(classTitle || '').match(/\d+/);
+    const cleanClassCode = numMatch
+      ? numMatch[0]
+      : (String(classTitle || '').replace(/班$/, '').trim() || '803');
+    const formatSeatList = (arr) => (arr.length > 0 ? arr.map(n => `${n}號`).join('、') : '無');
+    const confirmMsg =
+      `確定要送出 ${cleanClassCode} 班（${selectedDate}）速報表嗎？\n\n` +
+      `• 病假：${formatSeatList(reportLists.sick)}\n` +
+      `• 事假：${formatSeatList(reportLists.personal)}\n` +
+      `• 公假：${formatSeatList(reportLists.official)}\n` +
+      `• 缺曠：${formatSeatList(reportLists.absent)}`;
+
+    openConfirm(confirmMsg, async () => {
+      setReportStatus('sending');
+      try {
+        const formData = new URLSearchParams();
+        formData.append('entry.1852037280', cleanClassCode);
+
+        const appendSeats = (type, seatsArr) => {
+          seatsArr.forEach(seat => {
+            const num = parseInt(seat, 10);
+            if (Number.isNaN(num) || num < 1 || num > 39) return;
+            const fieldId = REPORT_FIELD_MAP[type]?.[Math.floor(num / 10)];
+            if (fieldId) formData.append(fieldId, String(num % 10));
+          });
+        };
+
+        appendSeats('sick', reportLists.sick);
+        appendSeats('personal', reportLists.personal);
+        appendSeats('official', reportLists.official);
+        appendSeats('absent', reportLists.absent);
+
+        await fetch(REPORT_FORM_URL, {
+          method: 'POST',
+          mode: 'no-cors',
+          body: formData
+        });
+
+        setReportStatus('done');
+        showToast(`✅ 已成功送出 ${cleanClassCode} 班今日速報表！`);
+        setTimeout(() => setReportStatus('idle'), 4000);
+      } catch (err) {
+        console.error('速報表送出失敗：', err);
+        setReportStatus('error');
+        showToast('❌ 速報表送出失敗，請檢查網路後重試');
+        setTimeout(() => setReportStatus('idle'), 4000);
+      }
+    });
+  };
+
   const displaySeats = useMemo(() => {
     const list = seats.map((val, idx) => ({
       idx,
@@ -1340,7 +1427,7 @@ function AttendanceBoard({
             <Lock className="w-4 h-4 text-[#976666] shrink-0" />
             <span>大屏鎖定中：點自己座位第 1 次登記遲到、第 2 次登記到校時間（登記後僅老師可修改）；其他資料皆為唯讀展示。</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {drawWinners.length > 0 && (
               <button
                 onClick={() => setDrawWinners([])}
@@ -1349,6 +1436,24 @@ function AttendanceBoard({
                 清除中籤標記
               </button>
             )}
+            <button
+              onClick={handleSubmitSpeedReport}
+              disabled={reportStatus === 'sending'}
+              className={`px-3.5 py-1.5 rounded-xl font-black text-xs flex items-center gap-1 shadow-sm transition text-white ${
+                reportStatus === 'done'
+                  ? 'bg-[#738A75]'
+                  : reportStatus === 'error'
+                  ? 'bg-[#D9534F]'
+                  : reportStatus === 'sending'
+                  ? 'bg-slate-400 cursor-not-allowed'
+                  : 'bg-[#5B7C99] hover:bg-[#4A6882]'
+              }`}
+            >
+              {reportStatus === 'sending' && '⏳ 送出中...'}
+              {reportStatus === 'done' && '✓ 已送出速報表'}
+              {reportStatus === 'error' && '⚠️ 送出失敗，重試'}
+              {reportStatus === 'idle' && '📤 一鍵送出速報表'}
+            </button>
             <button
               onClick={() => setShowDrawModal(true)}
               className="px-3.5 py-1.5 rounded-xl bg-[#5C7488] hover:bg-[#4A6072] text-white font-black text-xs flex items-center gap-1 shadow-sm transition"
@@ -1423,6 +1528,24 @@ function AttendanceBoard({
                 className="px-3 py-1.5 rounded-xl bg-[#976666] hover:bg-[#7F5252] text-white font-black text-xs flex items-center gap-1 shadow-sm transition"
               >
                 <Lock className="w-3.5 h-3.5" /> 鎖定大屏
+              </button>
+              <button
+                onClick={handleSubmitSpeedReport}
+                disabled={reportStatus === 'sending'}
+                className={`px-3 py-1.5 rounded-xl font-black text-xs flex items-center gap-1 shadow-sm transition text-white ${
+                  reportStatus === 'done'
+                    ? 'bg-[#738A75]'
+                    : reportStatus === 'error'
+                    ? 'bg-[#D9534F]'
+                    : reportStatus === 'sending'
+                    ? 'bg-slate-400 cursor-not-allowed'
+                    : 'bg-[#5B7C99] hover:bg-[#4A6882]'
+                }`}
+              >
+                {reportStatus === 'sending' && '⏳ 送出中...'}
+                {reportStatus === 'done' && '✓ 已送出速報表'}
+                {reportStatus === 'error' && '⚠️ 送出失敗，重試'}
+                {reportStatus === 'idle' && '📤 一鍵送出速報表'}
               </button>
               <button onClick={handleExportCSV} className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs flex items-center gap-1 transition">
                 <Download className="w-3.5 h-3.5" /> 匯出
@@ -3577,6 +3700,65 @@ export default function App() {
     }, '例如：804班');
   };
 
+  const handleRenameClass = (oldName) => {
+    openPrompt(`重新命名班級【${oldName}】為：`, oldName, async (newNameRaw) => {
+      const newName = newNameRaw.trim();
+      if (!newName || newName === oldName) return;
+      if (classes.includes(newName)) {
+        showToast(`❌ 班級【${newName}】已存在，請使用其他名稱`);
+        return;
+      }
+
+      const nextClasses = classes.map(c => (c === oldName ? newName : c));
+      const nextDeleted = deletedClasses.filter(c => c !== newName);
+      const oldPwd = classPasswords[oldName];
+      const nextClassPwds = { ...classPasswords };
+      if (oldPwd !== undefined) {
+        nextClassPwds[newName] = oldPwd;
+        delete nextClassPwds[oldName];
+      }
+
+      isClassDataReadyRef.current = false;
+      try {
+        if (db) {
+          const oldRef = getClassDocRef(activeDbSource, oldName);
+          const newRef = getClassDocRef(activeDbSource, newName);
+          const oldSnap = await getDoc(oldRef);
+          let payload = oldSnap.exists() ? { ...oldSnap.data() } : {};
+          if (oldName === currentClass) {
+            payload = {
+              ...payload,
+              students, layout, seats, lockedSeats, enemies,
+              savedSeatLayouts, attendanceSeatLayoutId, roles, sweeps, counselingRecords, attendanceData
+            };
+          }
+          if (oldPwd !== undefined) payload.password = oldPwd;
+
+          await setDoc(newRef, payload, { merge: true });
+          await setDoc(getMetaRef(activeDbSource), {
+            classes: nextClasses,
+            deletedClasses: nextDeleted,
+            classPasswords: nextClassPwds
+          }, { merge: true });
+          await deleteDoc(oldRef).catch(() => {});
+        }
+
+        setClasses(nextClasses);
+        setDeletedClasses(nextDeleted);
+        setClassPasswords(nextClassPwds);
+        if (currentClass === oldName) {
+          setCurrentClass(newName);
+        }
+        showToast(`✅ 已將【${oldName}】改名為【${newName}】，所有資料皆已完整保留！`);
+      } catch (err) {
+        console.warn('Rename class error:', err);
+        showToast('❌ 修改班級名稱時發生錯誤，請稍後再試');
+      } finally {
+        isClassDataReadyRef.current = true;
+      }
+    }, '輸入新班級名稱（例如：803班）');
+  };
+
   const handleDeleteClass = (targetName) => {
     if (classes.length <= 1) {
       showToast('⚠️ 至少需保留一個班級');
@@ -4219,6 +4401,13 @@ export default function App() {
                       className="px-2.5 py-1 rounded-lg bg-[#EEF2EE] border border-[#CCD2CC] text-xs font-black text-[#4F6151] hover:bg-[#7E9280] hover:text-white flex items-center gap-1 transition"
                     >
                       <Copy className="w-3 h-3" /> 複製專屬連結
+                    </button>
+                    <button
+                      onClick={() => handleRenameClass(cls)}
+                      title="修改班級名稱"
+                      className="px-2.5 py-1 rounded-lg bg-[#F4EFE8] border border-[#C7B9A9] text-xs font-black text-[#6B5C4D] hover:bg-[#A8947E] hover:text-white flex items-center gap-1 transition"
+                    >
+                      <Edit3 className="w-3 h-3" /> 改名
                     </button>
                     {currentClass !== cls && (
                       <button onClick={() => { setCurrentClass(cls); setShowClassManagerModal(false); }} className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-xs font-black text-slate-700 hover:bg-indigo-50">切換</button>
