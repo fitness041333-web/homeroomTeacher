@@ -46,10 +46,16 @@ const LUNCH_FORM_URL =
 const BROADCAST_SHEET_ID = '1rIIdbs18K0iotQkfzU7v9XqxXfo2e4vl2W4HHNcvIrs';
 const BROADCAST_SHEET_GID = '2053851815';
 const BROADCAST_SHEET_VIEW_URL = `https://docs.google.com/spreadsheets/d/${BROADCAST_SHEET_ID}/edit?gid=${BROADCAST_SHEET_GID}#gid=${BROADCAST_SHEET_GID}`;
-// 依序嘗試：1. 原始 CSV 匯出 -> 2. gviz JSON (保留每格顯示文字 f) -> 3. gviz CSV
-const BROADCAST_EXPORT_CSV_URL = `https://docs.google.com/spreadsheets/d/${BROADCAST_SHEET_ID}/export?format=csv&gid=${BROADCAST_SHEET_GID}`;
-const BROADCAST_GVIZ_JSON_URL = `https://docs.google.com/spreadsheets/d/${BROADCAST_SHEET_ID}/gviz/tq?tqx=out:json&gid=${BROADCAST_SHEET_GID}&headers=1`;
-const BROADCAST_CSV_URL = `https://docs.google.com/spreadsheets/d/${BROADCAST_SHEET_ID}/gviz/tq?tqx=out:csv&gid=${BROADCAST_SHEET_GID}&headers=1`;
+// 依分頁名稱或 gid 組合 Google 試算表讀取網址（支援自動切換各班分頁，如 sheet=803）
+const buildBroadcastSheetUrl = (type, { sheetName = '', gid = BROADCAST_SHEET_GID } = {}) => {
+  if (type === 'export-csv') {
+    return `https://docs.google.com/spreadsheets/d/${BROADCAST_SHEET_ID}/export?format=csv&gid=${gid}`;
+  }
+  const format = type === 'gviz-json' ? 'json' : 'csv';
+  const base = `https://docs.google.com/spreadsheets/d/${BROADCAST_SHEET_ID}/gviz/tq?tqx=out:${format}&headers=1`;
+  if (sheetName) return `${base}&sheet=${encodeURIComponent(sheetName)}`;
+  return `${base}&gid=${gid}`;
+};
 
 const getInitialPreferredClass = () => {
   try {
@@ -853,7 +859,20 @@ function AttendanceBoard({
   const [newCollectionTitle, setNewCollectionTitle] = useState('');
   const [reportStatus, setReportStatus] = useState('idle');
 
-  // 幸運抽籤狀態
+  // 無聲廣播與代調課狀態（預設四宮格 A 模式，可隨時切換 B 分頁模式）
+  const [sheetBroadcasts, setSheetBroadcasts] = useState([]);
+  const [sheetScheduleChanges, setSheetScheduleChanges] = useState([]);
+  const [sheetScheduleDates, setSheetScheduleDates] = useState([]);
+  const [sheetDebugInfo, setSheetDebugInfo] = useState(null);
+  const [showScheduleDebug, setShowScheduleDebug] = useState(false);
+  const [broadcastSyncing, setBroadcastSyncing] = useState(false);
+  const [broadcastError, setBroadcastError] = useState('');
+  const [broadcastLastSync, setBroadcastLastSync] = useState('');
+  const [broadcastLayoutMode, setBroadcastLayoutMode] = useState('grid');
+  const [broadcastActiveDeptTab, setBroadcastActiveDeptTab] = useState('全部');
+  const [broadcastDetailModal, setBroadcastDetailModal] = useState(null);
+
+  // 幸運抽籤狀態與動畫計時器
   const [showDrawModal, setShowDrawModal] = useState(false);
   const [drawCount, setDrawCount] = useState(1);
   const [drawGender, setDrawGender] = useState('all');
@@ -864,19 +883,6 @@ function AttendanceBoard({
   const [rollingPreview, setRollingPreview] = useState([]);
   const [drawWinners, setDrawWinners] = useState([]);
   const drawTimerRef = useRef(null);
-
-  // 校園無聲廣播與代調課同步狀態
-  const [sheetBroadcasts, setSheetBroadcasts] = useState([]);
-  const [sheetScheduleChanges, setSheetScheduleChanges] = useState([]);
-  const [sheetScheduleDates, setSheetScheduleDates] = useState([]);
-  const [sheetDebugInfo, setSheetDebugInfo] = useState(null);
-  const [showScheduleDebug, setShowScheduleDebug] = useState(false);
-  const [broadcastSyncing, setBroadcastSyncing] = useState(false);
-  const [broadcastLastSync, setBroadcastLastSync] = useState('');
-  const [broadcastError, setBroadcastError] = useState('');
-  const [broadcastLayoutMode, setBroadcastLayoutMode] = useState('grid'); // 'grid' (A 四宮格) | 'tabs' (B 分頁)
-  const [broadcastActiveDeptTab, setBroadcastActiveDeptTab] = useState('全部');
-  const [broadcastDetailModal, setBroadcastDetailModal] = useState(null); // { student, items }
 
   useEffect(() => {
     return () => {
@@ -893,49 +899,90 @@ function AttendanceBoard({
     return () => clearInterval(timer);
   }, []);
 
-  // 自動連線抓取 Google 試算表無聲廣播與代調課（依序嘗試原始 CSV、gviz JSON、gviz CSV）
+  // 自動連線抓取 Google 試算表無聲廣播與代調課（依目前班級自動切換對應分頁，例如 803 / 803班）
   const loadSchoolBroadcasts = async (isManual = false) => {
     setBroadcastSyncing(true);
     setBroadcastError('');
     try {
-      let parsedRows = null;
+      const targetCode = getClassCodeDigits(classTitle);
+      const cleanTitle = normalizeFullWidth(classTitle).trim();
+      // 建立欲嘗試的分頁名稱候選清單（例如 CSJHS-803 -> ['803', '803班', 'CSJHS-803']）
+      const candidateSheets = Array.from(
+        new Set(
+          [
+            targetCode,
+            targetCode ? `${targetCode}班` : '',
+            cleanTitle
+          ].filter(Boolean)
+        )
+      );
+
+      const fetchRowsByUrl = async (url, type) => {
+        const resp = await fetch(`${url}&_t=${Date.now()}`, { cache: 'no-store' });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const txt = await resp.text();
+        if (!txt || txt.trim().startsWith('<!DOCTYPE html') || txt.trim().startsWith('<html')) {
+          throw new Error('回傳非資料格式（請確認試算表公開權限）');
+        }
+        return type === 'gviz-json' ? parseGvizJsonToRows(txt) : parseCSVRows(txt);
+      };
+
+      let bestParsed = null;
       let usedSource = '';
       let lastErr = null;
 
-      const attempts = [
-        { name: 'gviz-json', url: BROADCAST_GVIZ_JSON_URL, type: 'gviz-json' },
-        { name: 'gviz-csv', url: BROADCAST_CSV_URL, type: 'csv' },
-        { name: 'export-csv', url: BROADCAST_EXPORT_CSV_URL, type: 'csv' }
-      ];
+      // 1. 優先依序以各班分頁名稱（sheet=803 等）抓取，並驗證該分頁內偵測到的班號是否相符
+      for (const sheetName of candidateSheets) {
+        for (const type of ['gviz-json', 'gviz-csv']) {
+          try {
+            const url = buildBroadcastSheetUrl(type, { sheetName });
+            const rows = await fetchRowsByUrl(url, type);
+            if (!rows || rows.length === 0) continue;
+            const parsed = parseSchoolSheetRows(rows, classTitle);
+            // 只要分頁內成功偵測到目標班號（例如 803），就確認抓對分頁立即採用
+            if (targetCode && parsed.debugInfo.detectedClasses.includes(targetCode)) {
+              bestParsed = parsed;
+              usedSource = `分頁「${sheetName}」(${type})`;
+              break;
+            }
+            // 先暫存第一次成功抓到的資料作為備援（至少可顯示全校四處室公告）
+            if (!bestParsed) {
+              bestParsed = parsed;
+              usedSource = `預設分頁(${type})`;
+            }
+          } catch (err) {
+            lastErr = err;
+          }
+        }
+        if (usedSource.startsWith('分頁「')) break;
+      }
 
-      for (const att of attempts) {
-        try {
-          const resp = await fetch(`${att.url}&_t=${Date.now()}`, { cache: 'no-store' });
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          const txt = await resp.text();
-          if (!txt || txt.trim().startsWith('<!DOCTYPE html') || txt.trim().startsWith('<html')) {
-            throw new Error('回傳非資料格式（請確認試算表公開權限）');
+      // 2. 若依分頁名稱皆失敗，退回預設 gid 抓取
+      if (!bestParsed) {
+        for (const type of ['gviz-json', 'gviz-csv', 'export-csv']) {
+          try {
+            const url = buildBroadcastSheetUrl(type, { gid: BROADCAST_SHEET_GID });
+            const rows = await fetchRowsByUrl(url, type);
+            if (rows && rows.length > 0) {
+              bestParsed = parseSchoolSheetRows(rows, classTitle);
+              usedSource = `gid:${BROADCAST_SHEET_GID} (${type})`;
+              break;
+            }
+          } catch (err) {
+            lastErr = err;
           }
-          parsedRows = att.type === 'gviz-json' ? parseGvizJsonToRows(txt) : parseCSVRows(txt);
-          if (parsedRows && parsedRows.length > 0) {
-            usedSource = att.name;
-            break;
-          }
-        } catch (err) {
-          lastErr = err;
         }
       }
 
-      if (!parsedRows) throw lastErr || new Error('無法讀取試算表內容');
+      if (!bestParsed) throw lastErr || new Error('無法讀取試算表內容');
 
-      const parsed = parseSchoolSheetRows(parsedRows, classTitle);
-      setSheetBroadcasts(parsed.broadcasts);
-      setSheetScheduleChanges(parsed.scheduleChanges);
-      setSheetScheduleDates(parsed.scheduleDates);
-      setSheetDebugInfo({ ...parsed.debugInfo, source: usedSource });
+      setSheetBroadcasts(bestParsed.broadcasts);
+      setSheetScheduleChanges(bestParsed.scheduleChanges);
+      setSheetScheduleDates(bestParsed.scheduleDates);
+      setSheetDebugInfo({ ...bestParsed.debugInfo, source: usedSource });
       const t = new Date();
       setBroadcastLastSync(`${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`);
-      if (isManual) showToast(`✅ 已同步（代調課 ${parsed.scheduleChanges.length} 筆、公告 ${parsed.broadcasts.length} 則）`);
+      if (isManual) showToast(`✅ 已同步 ${usedSource}（代調課 ${bestParsed.scheduleChanges.length} 筆、公告 ${bestParsed.broadcasts.length} 則）`);
     } catch (err) {
       console.warn('Broadcast sheet fetch error:', err);
       setBroadcastError(err?.message || '讀取失敗');
