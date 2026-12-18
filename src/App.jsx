@@ -7,7 +7,7 @@ import {
   X, AlertTriangle, Download, Save, Lock, Unlock, RefreshCw,
   Upload, ArrowUpDown, Sparkles, Shield, Calendar,
   RotateCcw, UserPlus, KeyRound, Database, Pin, BarChart3, Settings, CheckSquare,
-  Bell, MessageSquare, Copy
+  Bell, MessageSquare, Copy, ExternalLink
 } from 'lucide-react';
 
 // ============================================================================
@@ -46,7 +46,10 @@ const LUNCH_FORM_URL =
 const BROADCAST_SHEET_ID = '1rIIdbs18K0iotQkfzU7v9XqxXfo2e4vl2W4HHNcvIrs';
 const BROADCAST_SHEET_GID = '2053851815';
 const BROADCAST_SHEET_VIEW_URL = `https://docs.google.com/spreadsheets/d/${BROADCAST_SHEET_ID}/edit?gid=${BROADCAST_SHEET_GID}#gid=${BROADCAST_SHEET_GID}`;
-const BROADCAST_CSV_URL = `https://docs.google.com/spreadsheets/d/${BROADCAST_SHEET_ID}/gviz/tq?tqx=out:csv&gid=${BROADCAST_SHEET_GID}`;
+// 依序嘗試：1. 原始 CSV 匯出 -> 2. gviz JSON (保留每格顯示文字 f) -> 3. gviz CSV
+const BROADCAST_EXPORT_CSV_URL = `https://docs.google.com/spreadsheets/d/${BROADCAST_SHEET_ID}/export?format=csv&gid=${BROADCAST_SHEET_GID}`;
+const BROADCAST_GVIZ_JSON_URL = `https://docs.google.com/spreadsheets/d/${BROADCAST_SHEET_ID}/gviz/tq?tqx=out:json&gid=${BROADCAST_SHEET_GID}&headers=1`;
+const BROADCAST_CSV_URL = `https://docs.google.com/spreadsheets/d/${BROADCAST_SHEET_ID}/gviz/tq?tqx=out:csv&gid=${BROADCAST_SHEET_GID}&headers=1`;
 
 const getInitialPreferredClass = () => {
   try {
@@ -177,581 +180,6 @@ const LEAVE_TYPES = [
 
 const getLeaveLabel = (rec) => (rec?.leaveType ? rec.leaveType : '請假');
 
-// 將全形數字與常見全形符號轉為半形，避免試算表輸入全形字導致漏抓
-const normalizeFullWidth = (str) =>
-  String(str || '')
-    .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
-    .replace(/[－—–]/g, '-')
-    .replace(/：/g, ':');
-
-// 無聲廣播分類設定（代調課獨立提醒 + 四大處室莫蘭迪色卡 + 其他／全校）
-const BROADCAST_CATEGORIES = {
-  substitute: {
-    id: 'substitute', label: '代調課', icon: '📅',
-    bg: 'bg-[#F5ECEC]', border: 'border-[#C09D9B]',
-    headerBg: 'bg-[#976666]', text: 'text-[#7A4444]', badge: 'bg-[#976666] text-white'
-  },
-  academic: {
-    id: 'academic', label: '教務處', icon: '📚',
-    bg: 'bg-[#EDF1F4]', border: 'border-[#99A8B5]',
-    headerBg: 'bg-[#5C7488]', text: 'text-[#3F5364]', badge: 'bg-[#5C7488] text-white'
-  },
-  student: {
-    id: 'student', label: '學務處', icon: '🏃',
-    bg: 'bg-[#EEF2EE]', border: 'border-[#A9B7AA]',
-    headerBg: 'bg-[#6F8571]', text: 'text-[#445746]', badge: 'bg-[#6F8571] text-white'
-  },
-  general: {
-    id: 'general', label: '總務處', icon: '🔧',
-    bg: 'bg-[#F4EFE8]', border: 'border-[#C7B9A9]',
-    headerBg: 'bg-[#9A846E]', text: 'text-[#635343]', badge: 'bg-[#9A846E] text-white'
-  },
-  counseling: {
-    id: 'counseling', label: '輔導室', icon: '💬',
-    bg: 'bg-[#EFEFF2]', border: 'border-[#B6B6C2]',
-    headerBg: 'bg-[#81818E]', text: 'text-[#545460]', badge: 'bg-[#81818E] text-white'
-  },
-  other: {
-    id: 'other', label: '其他／全校', icon: '🏫',
-    bg: 'bg-[#FAF8F5]', border: 'border-[#DBD2C9]',
-    headerBg: 'bg-[#7A848D]', text: 'text-[#4A5056]', badge: 'bg-[#7A848D] text-white'
-  }
-};
-
-const FOUR_OFFICE_KEYS = ['academic', 'student', 'general', 'counseling'];
-
-// 過濾試算表左側固定的操作提示文字（如 08:15填速報表、12:00填小當家、開啟此頁面等）
-const cleanBroadcastBoilerplate = (rawCell) => {
-  const original = String(rawCell || '').trim();
-  if (!original) return '';
-  const norm = normalizeFullWidth(original);
-  const hasBoilerplateMarker = /填速報表|填小當家|填完後重整此頁|開啟此頁面/.test(norm);
-
-  if (!hasBoilerplateMarker) {
-    if (/^[↖↗↙↘←→↑↓\s]*無聲廣播[\s]*$/.test(norm) || /^[↖↗↙↘\s]+$/.test(norm)) {
-      return '';
-    }
-    return original;
-  }
-
-  const keptLines = original
-    .split(/\r?\n/)
-    .map(line => line.trim())
-    .filter(line => {
-      if (!line) return false;
-      const n = normalizeFullWidth(line);
-      if (/^[↖↗↙↘←→↑↓]+$/.test(n)) return false;
-      if (/0?8:15\s*填速報表|填速報表/.test(n)) return false;
-      if (/12:00\s*填小當家|填小當家/.test(n)) return false;
-      if (/填完後重整此頁|開啟此頁面/.test(n)) return false;
-      if (/^無聲廣播$/.test(n)) return false;
-      if (/^(10:00|11:55|14:55)$/.test(n)) return false;
-      return true;
-    });
-
-  return keptLines.join('\n').trim();
-};
-
-// 開頭處室／組別前綴對照表（優先以每則廣播開頭辨識，避免內文出現其他處室關鍵字而誤判）
-const OFFICE_PREFIX_RULES = [
-  {
-    category: 'academic',
-    regex: /^(?:[【\[（(]\s*)?(教務處|教務主任|教學組|註冊組|設備組|資訊組|試務組|課研組|實驗研究組|圖書館)(?:\s*[】\]）)])?(?:\s*[:：\-—、，,\s]|$)/
-  },
-  {
-    category: 'student',
-    regex: /^(?:[【\[（(]\s*)?(學務處|學務主任|訓育組|生教組|生活教育組|衛生組|體育組|活動組|社團組|學生活動組)(?:\s*[】\]）)])?(?:\s*[:：\-—、，,\s]|$)/
-  },
-  {
-    category: 'general',
-    regex: /^(?:[【\[（(]\s*)?(總務處|總務主任|事務組|出納組|文書組|庶務組|保管組|營繕組|合作社|販賣機)(?:\s*[】\]）)])?(?:\s*[:：\-—、，,\s]|$)/
-  },
-  {
-    category: 'counseling',
-    regex: /^(?:[【\[（(]\s*)?(輔導室|輔導處|輔導主任|輔導組|資料組|特教組|資源班)(?:\s*[】\]）)])?(?:\s*[:：\-—、，,\s]|$)/
-  }
-];
-
-// 辨識整格最上方的處室總標題（例如「教務處:」、「學務處:」、「總務處:」、「輔導室:」）
-const TOP_OFFICE_HEADER_RULES = [
-  { category: 'academic', regex: /^(?:[【\[（(]\s*)?教務處(?:\s*[】\]）)])?\s*[:：]?\s*(.*)$/ },
-  { category: 'student', regex: /^(?:[【\[（(]\s*)?學務處(?:\s*[】\]）)])?\s*[:：]?\s*(.*)$/ },
-  { category: 'general', regex: /^(?:[【\[（(]\s*)?總務處(?:\s*[】\]）)])?\s*[:：]?\s*(.*)$/ },
-  { category: 'counseling', regex: /^(?:[【\[（(]\s*)?(?:輔導室|輔導處)(?:\s*[】\]）)])?\s*[:：]?\s*(.*)$/ }
-];
-
-// 優先檢查文字開頭（或單位欄）是否帶有明確處室／組別前綴
-const detectOfficePrefix = (text, unit = '') => {
-  const candidates = [normalizeFullWidth(unit).trim(), normalizeFullWidth(text).trim()].filter(Boolean);
-  for (const cand of candidates) {
-    for (const rule of OFFICE_PREFIX_RULES) {
-      const m = cand.match(rule.regex);
-      if (m) return { category: rule.category, detectedUnit: m[1] };
-    }
-  }
-  return null;
-};
-
-// 依據「開頭組別／處室優先，內文關鍵字備援」歸類至代調課／四大處室／其他
-const classifyBroadcastCategory = (text, unit = '') => {
-  const combined = normalizeFullWidth(`${unit || ''} ${text || ''}`);
-  if (/代調課|調代課|代課|調課|換課|課務異動|派代|對調|改上/.test(combined)) {
-    return 'substitute';
-  }
-  const prefixMatch = detectOfficePrefix(text, unit);
-  if (prefixMatch) return prefixMatch.category;
-
-  if (/教務處|教務主任|教學組|註冊組|設備組|資訊組|試務組|課研組|實驗研究組|圖書館/.test(combined)) return 'academic';
-  if (/學務處|學務主任|訓育組|生教組|生活教育組|衛生組|體育組|活動組|社團組|學生活動組/.test(combined)) return 'student';
-  if (/總務處|總務主任|事務組|出納組|文書組|庶務組|保管組|營繕組|合作社|販賣機/.test(combined)) return 'general';
-  if (/輔導室|輔導處|輔導主任|輔導組|資料組|特教組|資源班/.test(combined)) return 'counseling';
-  return 'other';
-};
-// 解析單一處室儲存格（如「教務處:\n【教學組】...\n【課研組】...\n【圖書館】...」），
-// 完整保留父處室歸屬，並依「【組別】」拆分成獨立卡片，自動略過空白組別（如空的【體育組】）
-const parseOfficeCellBlocks = (rawCell) => {
-  const lines = String(rawCell || '').split(/\r?\n/);
-  let parentCategory = null;
-
-  // 檢查第一行非空文字是否為處室總標題（教務處: / 學務處: / 總務處: / 輔導室:）
-  let firstNonEmptyIdx = lines.findIndex(l => l.trim() !== '');
-  if (firstNonEmptyIdx === -1) return [];
-
-  const firstLineNorm = normalizeFullWidth(lines[firstNonEmptyIdx]).trim();
-  for (const rule of TOP_OFFICE_HEADER_RULES) {
-    const m = firstLineNorm.match(rule.regex);
-    if (m) {
-      parentCategory = rule.category;
-      const rest = (m[1] || '').trim();
-      if (rest) {
-        lines[firstNonEmptyIdx] = rest;
-      } else {
-        lines.splice(firstNonEmptyIdx, 1);
-      }
-      break;
-    }
-  }
-
-  // 依「【組別／主題】」切分區塊（支援同列有內文，例如「【訓育組】12/16...」）
-  const sections = [];
-  let currentUnit = '';
-  let currentLines = [];
-  let hasBracketSection = false;
-
-  const flushSection = () => {
-    const body = currentLines.join('\n').trim();
-    // 略過只有【體育組】標題但內文完全空白的區塊
-    if (body) {
-      sections.push({
-        unit: currentUnit,
-        text: body,
-        category: parentCategory || classifyBroadcastCategory(body, currentUnit)
-      });
-    }
-    currentLines = [];
-  };
-
-  lines.forEach(line => {
-    const trimmed = line.trim();
-    const bracketMatch = trimmed.match(/^【([^】]{1,18})】\s*(.*)$/);
-    if (bracketMatch) {
-      hasBracketSection = true;
-      flushSection();
-      currentUnit = bracketMatch[1].trim();
-      const inlineContent = (bracketMatch[2] || '').trim();
-      if (inlineContent) currentLines.push(inlineContent);
-    } else if (trimmed !== '' || currentLines.length > 0) {
-      currentLines.push(line.replace(/\s+$/, ''));
-    }
-  });
-  flushSection();
-
-  if (hasBracketSection) return sections;
-
-  // 若儲存格內沒有使用【...】，則退回以開頭組別前綴拆行
-  const fallbackChunks = splitMultiOfficeLines(lines.join('\n').trim());
-  return fallbackChunks
-    .map(chunk => {
-      const prefixInfo = detectOfficePrefix(chunk);
-      return {
-        unit: prefixInfo?.detectedUnit || '',
-        text: chunk,
-        category: parentCategory || classifyBroadcastCategory(chunk, prefixInfo?.detectedUnit || '')
-      };
-    })
-    .filter(item => item.text);
-};
-
-// 若單一儲存格包含多行不同組別開頭（例如教學組與生教組寫在同一格），自動拆分成獨立通知
-const splitMultiOfficeLines = (rawText) => {
-  const lines = String(rawText || '').split(/\r?\n/);
-  const blocks = [];
-  let current = [];
-  let matchedPrefixCount = 0;
-
-  lines.forEach(line => {
-    const trimmed = line.trim();
-    if (!trimmed) return;
-    if (detectOfficePrefix(trimmed)) {
-      matchedPrefixCount += 1;
-      if (current.length > 0) {
-        blocks.push(current.join('\n').trim());
-        current = [];
-      }
-    }
-    current.push(trimmed);
-  });
-  if (current.length > 0) blocks.push(current.join('\n').trim());
-  return matchedPrefixCount >= 2 ? blocks : [String(rawText || '').trim()];
-};
-
-// 標準 RFC 4180 CSV 解析器（完整支援雙引號內含換行、逗號與跳脫引號）
-const parseCSVRows = (text) => {
-  const cleanText = String(text || '').replace(/^\uFEFF/, '');
-  const rows = [];
-  let row = [];
-  let field = '';
-  let inQuotes = false;
-
-  for (let i = 0; i < cleanText.length; i++) {
-    const ch = cleanText[i];
-    const next = cleanText[i + 1];
-
-    if (inQuotes) {
-      if (ch === '"' && next === '"') {
-        field += '"';
-        i += 1;
-      } else if (ch === '"') {
-        inQuotes = false;
-      } else {
-        field += ch;
-      }
-    } else {
-      if (ch === '"') {
-        inQuotes = true;
-      } else if (ch === ',') {
-        row.push(field);
-        field = '';
-      } else if (ch === '\r' && next === '\n') {
-        row.push(field);
-        rows.push(row);
-        row = [];
-        field = '';
-        i += 1;
-      } else if (ch === '\n' || ch === '\r') {
-        row.push(field);
-        rows.push(row);
-        row = [];
-        field = '';
-      } else {
-        field += ch;
-      }
-    }
-  }
-  if (field !== '' || row.length > 0) {
-    row.push(field);
-    rows.push(row);
-  }
-  return rows;
-};
-
-// 從儲存格文字解析出 YYYY-MM-DD 日期（支援西元 2026-12-18、民國 115.12.18 與 12/18）
-const extractDateStrFromCell = (val) => {
-  const s = normalizeFullWidth(val).trim();
-  if (!s) return '';
-
-  // 1. 西元年月日：2026-12-18 / 2026/12/18 / 2026.12.18
-  const westMatch = s.match(/(?:^|[^\d])(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)/);
-  if (westMatch) {
-    const y = Number(westMatch[1]);
-    const m = Number(westMatch[2]);
-    const d = Number(westMatch[3]);
-    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
-      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    }
-  }
-
-  // 2. 民國年月日：115.12.18 / 115/12/18 / 115-12-18
-  const rocMatch = s.match(/(?:^|[^\d])(1\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)/);
-  if (rocMatch) {
-    const y = Number(rocMatch[1]) + 1911;
-    const m = Number(rocMatch[2]);
-    const d = Number(rocMatch[3]);
-    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
-      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    }
-  }
-
-  // 3. 僅有月/日（例如 12/18 或 12月18日）
-  const mdMatch = s.match(/(?:^|[^\d])(\d{1,2})[/月](\d{1,2})(?:日)?(?!\d)/);
-  if (mdMatch) {
-    const y = new Date().getFullYear();
-    const m = Number(mdMatch[1]);
-    const d = Number(mdMatch[2]);
-    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
-      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    }
-  }
-
-  return '';
-};
-
-// 從 Google 試算表同時解析「上方代調課課表 (節次 1~8)」與「下方無聲廣播」
-const fetchSchoolBroadcastsFromSheet = async () => {
-  const res = await fetch(`${BROADCAST_CSV_URL}&_ts=${Date.now()}`, { cache: 'no-store' });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const csvText = await res.text();
-  if (/^\s*<!doctype|^\s*<html/i.test(csvText)) {
-    throw new Error('試算表目前未開放「知道連結的任何人均可檢視」，請檢查共用權限');
-  }
-
-  const rows = parseCSVRows(csvText);
-  if (rows.length === 0) return { broadcasts: [], scheduleItems: [], sheetUpdatedAt: '' };
-
-  const consumedRows = new Set();
-  const scheduleItems = [];
-  let sheetUpdatedAt = '';
-
-  // 1. 偵測並解析「代調課課表」（表頭含「節次」與 1~8 節欄位，下方為班級＋日期列＋星期／教師列）
-  for (let rIdx = 0; rIdx < rows.length; rIdx++) {
-    const row = rows[rIdx].map(c => normalizeFullWidth(c).trim());
-    const periodLabelCol = row.findIndex(c => c === '節次');
-    if (periodLabelCol < 0) continue;
-
-    const periodCols = [];
-    for (let c = periodLabelCol + 1; c < row.length; c++) {
-      if (/^[1-9]$/.test(row[c])) {
-        periodCols.push({ colIdx: c, period: row[c] });
-      }
-    }
-    if (periodCols.length < 4) continue;
-
-    consumedRows.add(rIdx);
-    const topLeftMeta = [row[0], rows[rIdx + 1] ? normalizeFullWidth(rows[rIdx + 1][0]).trim() : '']
-      .filter(s => s && (/更新/.test(s) || /^\d{4}-\d{2}-\d{2}$/.test(s)));
-    if (topLeftMeta.length > 0 && !sheetUpdatedAt) {
-      sheetUpdatedAt = topLeftMeta.join(' ');
-    }
-
-    let currentTableClass = '';
-    let scan = rIdx + 1;
-    while (scan < rows.length) {
-      const curRow = rows[scan].map(c => normalizeFullWidth(c).trim());
-      const leftCell = periodLabelCol > 0 ? curRow[periodLabelCol - 1] : '';
-      const dateColCell = curRow[periodLabelCol] || '';
-
-      // 跳過「10:49 更新」那一列（與「節次」合併的次標頭列）
-      if (!dateColCell && /更新/.test(leftCell)) {
-        consumedRows.add(scan);
-        scan += 1;
-        continue;
-      }
-
-      // 偵測合併儲存格中的班級代號（如 803）
-      const classMatch = leftCell.match(/^(\d{3})(?:班)?$/);
-      if (classMatch) {
-        currentTableClass = classMatch[1];
-      }
-
-      const parsedDate = extractDateStrFromCell(dateColCell);
-      if (parsedDate) {
-        consumedRows.add(scan);
-        const nextRow = rows[scan + 1] ? rows[scan + 1].map(c => normalizeFullWidth(c).trim()) : null;
-        const nextDateCol = nextRow ? (nextRow[periodLabelCol] || '') : '';
-        const isWeekdayRow = /^(星期|週|禮拜)[一二三四五六日天]$/.test(nextDateCol);
-        if (isWeekdayRow) {
-          consumedRows.add(scan + 1);
-        }
-
-        periodCols.forEach(({ colIdx, period }) => {
-          const subject = (rows[scan][colIdx] || '').trim();
-          const teacher = isWeekdayRow && rows[scan + 1] ? (rows[scan + 1][colIdx] || '').trim() : '';
-          if (subject || teacher) {
-            scheduleItems.push({
-              id: `sched-${scan}-${colIdx}`,
-              source: 'schedule',
-              category: 'substitute',
-              classCode: currentTableClass,
-              dateStr: parsedDate,
-              rawDate: dateColCell,
-              weekday: isWeekdayRow ? nextDateCol : '',
-              period,
-              subject,
-              teacher,
-              text: `${currentTableClass ? `${currentTableClass}班 ` : ''}${dateColCell}${isWeekdayRow ? ` (${nextDateCol})` : ''} 第 ${period} 節：${subject}${teacher ? `（${teacher} 老師）` : ''}`,
-              searchText: `${currentTableClass} ${dateColCell} 第${period}節 ${subject} ${teacher}`
-            });
-          }
-        });
-
-        scan += isWeekdayRow ? 2 : 1;
-        continue;
-      }
-
-      // 若遇到下一個區塊（非空且非日期／星期列），結束課表掃描
-      const hasAnyText = curRow.some(Boolean);
-      if (hasAnyText && !/^(星期|週|禮拜)[一二三四五六日天]$/.test(dateColCell)) {
-        break;
-      }
-      consumedRows.add(scan);
-      scan += 1;
-    }
-  }
-
-  // 2. 解析剩餘列中的「無聲廣播」（同時支援表單回覆格式與看板自由格式）
-  const remainingRows = [];
-  for (let i = 0; i < rows.length; i++) {
-    if (consumedRows.has(i)) continue;
-    const cleaned = rows[i].map(c => cleanBroadcastBoilerplate(c));
-    if (cleaned.some(Boolean)) remainingRows.push({ origIdx: i, cells: cleaned });
-  }
-
-  const parsed = [];
-  if (remainingRows.length > 0) {
-    const firstCells = remainingRows[0].cells;
-    const findCol = (patterns) => firstCells.findIndex(h => patterns.some(re => re.test(h)));
-    const timeIdx = findCol([/時間戳記/, /^時間$/, /^日期$/, /timestamp/i, /^date$/i]);
-    const unitIdx = findCol([/處室/, /單位/, /組別/, /發布/, /發佈/, /承辦/]);
-    const targetIdx = findCol([/對象/, /班級/, /年級/, /座號/, /學生/]);
-    const contentIdx = findCol([/廣播內容/, /內容/, /事項/, /主旨/, /訊息/, /公告/, /說明/]);
-    const hasFormHeader = [timeIdx, unitIdx, targetIdx, contentIdx].filter(idx => idx >= 0).length >= 2;
-
-    const startIdx = hasFormHeader ? 1 : 0;
-    for (let i = startIdx; i < remainingRows.length; i++) {
-      const { origIdx, cells: r } = remainingRows[i];
-
-      if (hasFormHeader) {
-        const rawTime = timeIdx >= 0 ? r[timeIdx] || '' : '';
-        const unit = unitIdx >= 0 ? r[unitIdx] || '' : '';
-        const target = targetIdx >= 0 ? r[targetIdx] || '' : '';
-        const mainContent = contentIdx >= 0 ? r[contentIdx] || '' : '';
-        const otherCells = r.filter((c, idx) => c && idx !== timeIdx && idx !== unitIdx && idx !== targetIdx && idx !== contentIdx);
-        const displayParts = [];
-        if (target) displayParts.push(`【對象：${target}】`);
-        if (mainContent) displayParts.push(mainContent);
-        if (!mainContent && otherCells.length > 0) displayParts.push(otherCells.join(' ｜ '));
-        else if (mainContent && otherCells.length > 0) displayParts.push(otherCells.join(' '));
-
-        const rawText = displayParts.join(' ').trim() || r.filter(Boolean).join(' ｜ ');
-        if (!rawText) continue;
-
-        const chunks = splitMultiOfficeLines(rawText);
-        chunks.forEach((chunk, cIdx) => {
-          const dateStr = extractDateStrFromCell(rawTime) || extractDateStrFromCell(chunk);
-          const prefixInfo = detectOfficePrefix(chunk, unit);
-          const searchText = [unit, target, chunk].filter(Boolean).join(' ');
-          parsed.push({
-            id: `sheet-${origIdx}-${cIdx}`,
-            rowIndex: origIdx,
-            source: 'sheet',
-            unit: unit || prefixInfo?.detectedUnit || '',
-            target,
-            text: chunk,
-            searchText,
-            category: classifyBroadcastCategory(chunk, unit),
-            createdAt: rawTime,
-            dateStr
-          });
-        });
-      } else {
-        // 自由看板格式：每欄通常為一個處室（教務處: / 學務處: / 總務處: / 輔導室:）
-        // 內文提到的日期（如 12/21、10/27）不作為發布日過濾條件，確保看板現行公告全部顯示
-        let rowDateStr = '';
-        let rowRawTime = '';
-        const textCells = [];
-
-        r.forEach(cell => {
-          if (!cell) return;
-          const d = extractDateStrFromCell(cell);
-          if (d && cell.length <= 24 && !detectOfficePrefix(cell) && !/^【/.test(cell.trim())) {
-            if (!rowDateStr) {
-              rowDateStr = d;
-              rowRawTime = cell;
-            }
-          } else {
-            textCells.push(cell);
-          }
-        });
-
-        textCells.forEach((cellText, cellPos) => {
-          const blocks = parseOfficeCellBlocks(cellText);
-          blocks.forEach((blk, bIdx) => {
-            parsed.push({
-              id: `sheet-${origIdx}-${cellPos}-${bIdx}`,
-              rowIndex: origIdx,
-              source: 'sheet',
-              unit: blk.unit || '',
-              target: '',
-              text: blk.text,
-              searchText: [blk.unit, blk.text].filter(Boolean).join(' '),
-              category: blk.category,
-              createdAt: rowRawTime,
-              dateStr: rowDateStr
-            });
-          });
-        });
-      }
-    }
-
-    // 若為表單回覆由舊到新排列，則反轉讓最新置頂
-    if (hasFormHeader) {
-      const firstWithDate = parsed.find(x => x.dateStr);
-      const lastWithDate = [...parsed].reverse().find(x => x.dateStr);
-      if (!firstWithDate || !lastWithDate || lastWithDate.dateStr >= firstWithDate.dateStr) {
-        parsed.reverse();
-      }
-    }
-  }
-
-  return { broadcasts: parsed, scheduleItems, sheetUpdatedAt };
-};
-
-// 解析無聲廣播內容，比對本班代號＋座號（如 80305、803-05、803班5號、803 1、5、12號）或學生姓名
-const parseBroadcastMatches = (text, classTitle, students) => {
-  if (!text || !Array.isArray(students) || students.length === 0) return [];
-  const normalized = normalizeFullWidth(text);
-  const matchedNums = new Set();
-  const classMatch = String(classTitle || '').match(/\d+/);
-  const classCode = classMatch ? classMatch[0] : '';
-
-  // 1. 比對學生姓名（至少 2 字）
-  students.forEach(s => {
-    const stuName = String(s.name || '').trim();
-    if (stuName.length >= 2 && normalized.includes(stuName)) {
-      matchedNums.add(String(s.number));
-    }
-  });
-
-  // 2. 比對「班級代號 + 座號」各種常見寫法
-  if (classCode) {
-    const validSeatSet = new Set(students.map(s => String(Number(s.number))));
-
-    // (a) 連寫格式：如 80305、803-05、803_5
-    const compactRegex = new RegExp(`(?<!\\d)${classCode}[-_]?0?(\\d{1,2})(?!\\d|:)`, 'g');
-    let m;
-    while ((m = compactRegex.exec(normalized)) !== null) {
-      const seatStr = String(Number(m[1]));
-      if (validSeatSet.has(seatStr)) matchedNums.add(seatStr);
-    }
-
-    // (b) 班級後接多個座號：如 803班5號、803 1、5、12號、803班 1, 5, 12（限同一行，避免誤抓時間 10:30）
-    const listRegex = new RegExp(
-      `(?<!\\d)${classCode}(?:班)?[ \\t:：-]*(?:第)?((?:0?\\d{1,2}(?!:\\d)(?:號)?(?:[ \\t、,，/&及和]+)?)+)`,
-      'g'
-    );
-    while ((m = listRegex.exec(normalized)) !== null) {
-      const segment = m[1] || '';
-      const nums = segment.match(/\d{1,2}(?!:\d)/g) || [];
-      nums.forEach(rawNum => {
-        const seatStr = String(Number(rawNum));
-        if (validSeatSet.has(seatStr)) matchedNums.add(seatStr);
-      });
-    }
-  }
-
-  return Array.from(matchedNums);
-};
-
 // 學校每日出缺勤速報表 Google Form 設定
 const REPORT_FORM_URL =
   'https://docs.google.com/forms/d/e/1FAIpQLSfrb4TISuryaiRgm7a7NthRVvRGzvwFIF41_YbRZYBOUS7GZw/formResponse';
@@ -775,6 +203,505 @@ const downloadCSV = (filename, headers, rows) => {
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+};
+
+// ============================================================================
+// 無聲廣播與代調課解析工具
+// ============================================================================
+const BROADCAST_DEPARTMENTS = [
+  {
+    id: '教務處',
+    label: '教務處',
+    icon: '📚',
+    bg: 'bg-[#EDF1F4]',
+    border: 'border-[#99A8B5]',
+    title: 'text-[#3F5364]',
+    badge: 'bg-[#5C7488] text-white'
+  },
+  {
+    id: '學務處',
+    label: '學務處',
+    icon: '🏃',
+    bg: 'bg-[#EEF2EE]',
+    border: 'border-[#A9B7AA]',
+    title: 'text-[#445746]',
+    badge: 'bg-[#6F8571] text-white'
+  },
+  {
+    id: '總務處',
+    label: '總務處',
+    icon: '🔧',
+    bg: 'bg-[#F4EFE8]',
+    border: 'border-[#C7B9A9]',
+    title: 'text-[#635343]',
+    badge: 'bg-[#9A846E] text-white'
+  },
+  {
+    id: '輔導室',
+    label: '輔導室',
+    icon: '💬',
+    bg: 'bg-[#EFEFF2]',
+    border: 'border-[#B6B6C2]',
+    title: 'text-[#545460]',
+    badge: 'bg-[#81818E] text-white'
+  }
+];
+
+const normalizeFullWidth = (str) =>
+  String(str || '')
+    .replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+    .replace(/\u3000/g, ' ');
+
+const detectDepartmentByTag = (rawText) => {
+  const s = normalizeFullWidth(rawText).trim();
+  if (!s) return null;
+  // 優先比對開頭處室／組別名稱，避免內文出現其他關鍵字造成誤判
+  if (/^(?:教務處|教務主任|教學組|註冊組|設備組|資訊組|試務組|課研組|實驗研究組|圖書館)/.test(s)) return '教務處';
+  if (/^(?:學務處|學務主任|訓育組|生教組|生活教育組|衛生組|體育組|活動組|社團組|學生活動組)/.test(s)) return '學務處';
+  if (/^(?:總務處|總務主任|事務組|出納組|文書組|庶務組|保管組|營繕組|合作社|販賣機)/.test(s)) return '總務處';
+  if (/^(?:輔導室|輔導處|輔導主任|輔導組|資料組|特教組|資源班)/.test(s)) return '輔導室';
+
+  if (/教務處|教學組|註冊組|設備組|資訊組|試務組|課研組|圖書館/.test(s)) return '教務處';
+  if (/學務處|訓育組|生教組|衛生組|體育組|活動組|社團組/.test(s)) return '學務處';
+  if (/總務處|事務組|出納組|文書組|庶務組|合作社|販賣機/.test(s)) return '總務處';
+  if (/輔導室|輔導處|輔導組|資料組|特教組|資源班/.test(s)) return '輔導室';
+  return null;
+};
+
+const parseCSVRows = (csvText) => {
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let inQuotes = false;
+  const text = String(csvText || '').replace(/^\uFEFF/, '');
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        cell += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\r' && next === '\n') {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+      i++;
+    } else if (ch === '\n' || ch === '\r') {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows;
+};
+
+const extractDateStrFromCell = (val) => {
+  const s = normalizeFullWidth(val).trim();
+  if (!s) return null;
+  // Google gviz Date(YYYY,M,D) 物件格式（注意月份為 0 起算）
+  const gvizDate = s.match(/^Date\(\s*(\d{4})\s*,\s*(\d{1,2})\s*,\s*(\d{1,2})(?:\s*,.*)?\)$/i);
+  if (gvizDate) {
+    const y = Number(gvizDate[1]);
+    const m = Number(gvizDate[2]) + 1;
+    const d = Number(gvizDate[3]);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+  // 西元 YYYY-MM-DD / YYYY/MM/DD / YYYY.MM.DD
+  const west = s.match(/\b(20\d{2})[\/\-\.](\d{1,2})[\/\-\.](\d{1,2})\b/);
+  if (west) {
+    return `${west[1]}-${String(west[2]).padStart(2, '0')}-${String(west[3]).padStart(2, '0')}`;
+  }
+  // 民國 115.12.18 / 115/12/18 / 115-12-18 / 115年12月18日
+  const roc = s.match(/(?:^|[^\d])(1\d{2})[\/\-\.年](\d{1,2})[\/\-\.月](\d{1,2})(?:日)?(?:$|[^\d])/);
+  if (roc) {
+    const year = Number(roc[1]) + 1911;
+    return `${year}-${String(roc[2]).padStart(2, '0')}-${String(roc[3]).padStart(2, '0')}`;
+  }
+  return null;
+};
+
+// 過濾試算表固定提示文字、速報表、小當家評分與更新時間雜訊
+const isNoiseCellText = (rawText) => {
+  const s = normalizeFullWidth(rawText).trim();
+  if (!s) return true;
+  if (s.includes('填速報表') || s.includes('填小當家') || s.includes('填完後重整此頁') || s.includes('開啟此頁面')) {
+    return true;
+  }
+  // 過濾左上角「2026-12-18 12:44 更新」或「10:49 更新」
+  if (s.includes('更新') && (/\d{1,2}:\d{2}/.test(s) || /(20\d{2}|1\d{2})[\/\-\.]\d{1,2}[\/\-\.]\d{1,2}/.test(s))) {
+    return true;
+  }
+  // 過濾小當家午餐評分欄位（主食、主菜、副菜一、副菜二、青菜、湯品、份量/口味、意見回饋）
+  if (/^(主食|主菜|副菜一|副菜二|青菜|湯品|意見回饋)\b/.test(s)) {
+    return true;
+  }
+  if (/份量\s*\d/.test(s) && /口味\s*\d/.test(s)) {
+    return true;
+  }
+  const exactNoise = new Set([
+    '速報表', '病假', '事假', '公假', '缺曠', '小當家', '未填', '已填', '無',
+    '無聲廣播', '節次', '更新', '意見回饋:', '意見回饋',
+    '星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'
+  ]);
+  if (exactNoise.has(s)) return true;
+  if (/^\d{1,2}:\d{2}(\s*更新)?$/.test(s)) return true;
+  if (/^\d{1,3}$/.test(s)) return true;
+  if (/^(20\d{2}|1\d{2})[\/\-\.]\d{1,2}[\/\-\.]\d{1,2}$/.test(s)) return true;
+  return false;
+};
+
+// 判斷整列是否為「速報表」或「小當家」狀態／評分列（整列略過不進入無聲廣播）
+const isStatusOrLunchRow = (row) => {
+  const cells = (row || []).map(c => normalizeFullWidth(c).trim());
+  const firstTwo = cells.slice(0, 2);
+  if (firstTwo.some(c => c === '速報表' || c === '小當家')) return true;
+  const joined = cells.join(' ');
+  if (joined.includes('主食') && joined.includes('主菜') && joined.includes('湯品')) return true;
+  if (joined.includes('病假') && joined.includes('事假') && joined.includes('公假') && joined.includes('缺曠')) return true;
+  return false;
+};
+
+const getClassCodeDigits = (classTitle) => {
+  const m = normalizeFullWidth(classTitle).match(/\d{3}/);
+  return m ? m[0] : '';
+};
+
+const escapeRegexStr = (str) => String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// 將 Google gviz/tq JSON 回應轉為二維字串陣列（優先保留畫面上真實顯示文字 cell.f）
+const parseGvizJsonToRows = (rawText) => {
+  const str = String(rawText || '');
+  const start = str.indexOf('{');
+  const end = str.lastIndexOf('}');
+  if (start < 0 || end <= start) throw new Error('gviz JSON 格式無效');
+  const json = JSON.parse(str.slice(start, end + 1));
+  const table = json?.table;
+  if (!table) throw new Error('gviz JSON 缺少 table');
+
+  const rows = [];
+  const colLabels = (table.cols || []).map(c => String(c?.label || '').trim());
+  if (colLabels.some(Boolean)) rows.push(colLabels);
+
+  (table.rows || []).forEach(r => {
+    const cells = (r?.c || []).map(cell => {
+      if (!cell) return '';
+      if (cell.f !== undefined && cell.f !== null && String(cell.f).trim() !== '') return String(cell.f);
+      if (cell.v !== undefined && cell.v !== null) return String(cell.v);
+      return '';
+    });
+    rows.push(cells);
+  });
+  return rows;
+};
+
+// 解析試算表二維陣列中的「代調課課表」與「四處室無聲廣播」
+const parseSchoolSheetRows = (rows, classTitle) => {
+  const classCode = getClassCodeDigits(classTitle);
+  const cleanClassTitle = normalizeFullWidth(classTitle).trim();
+  const scheduleChanges = [];
+  const scheduleDatesSeen = new Set();
+  const consumedCells = new Set(); // 僅標記課表使用的儲存格 `${r}:${c}`，絕不誤吃同列右邊的無聲廣播
+
+  // 1. 尋找「節次 1~8」表頭列（支援欄位在任意位置）
+  let periodColMap = {};
+  let headerRowIdx = -1;
+
+  for (let r = 0; r < Math.min(rows.length, 30); r++) {
+    const row = rows[r] || [];
+    const tempMap = {};
+    let periodLabelCol = -1;
+    row.forEach((cell, c) => {
+      const s = normalizeFullWidth(cell).trim();
+      if (s === '節次' || s.includes('節次')) periodLabelCol = c;
+      // 支援「1」~「8」或「第1節」~「第8節」
+      const pMatch = s.match(/^(?:第\s*)?([1-8])(?:\s*節)?$/);
+      if (pMatch) tempMap[Number(pMatch[1])] = c;
+    });
+    if (Object.keys(tempMap).length >= 5 && (periodLabelCol >= 0 || Object.keys(tempMap).length >= 7)) {
+      periodColMap = tempMap;
+      headerRowIdx = r;
+      if (periodLabelCol >= 0) consumedCells.add(`${r}:${periodLabelCol}`);
+      if (periodLabelCol > 0) consumedCells.add(`${r}:${periodLabelCol - 1}`);
+      consumedCells.add(`${r}:0`);
+      Object.values(tempMap).forEach(colIdx => consumedCells.add(`${r}:${colIdx}`));
+      break;
+    }
+  }
+
+  // 2. 全表掃描「日期列 (如 115.12.18) + 下一列星期列 (如 星期五)」的課表結構
+  //    重要：絕不因為同一列右邊有「教務處:/學務處:/總務處:」就中斷掃描！
+  let currentClassInTable = '';
+  const allDetectedClasses = new Set();
+  const rawScheduleEntries = [];
+  const scanStart = headerRowIdx >= 0 ? headerRowIdx + 1 : 0;
+
+  for (let r = scanStart; r < rows.length; r++) {
+    const row = rows[r] || [];
+    const nextRow = rows[r + 1] || [];
+
+    // 尋找本列中的課表日期格（如 115.12.18，限定前 6 欄且排除含「更新」的時間戳記格）
+    let dateCol = -1;
+    let dateStr = null;
+    let rawDateLabel = '';
+    for (let c = 0; c < Math.min(6, row.length); c++) {
+      const cellNorm = normalizeFullWidth(row[c]).trim();
+      if (!cellNorm || cellNorm.includes('更新') || cellNorm.length > 28) continue;
+      const d = extractDateStrFromCell(cellNorm);
+      if (d) {
+        dateCol = c;
+        dateStr = d;
+        rawDateLabel = cellNorm;
+        break;
+      }
+    }
+
+    // 同時檢查日期格左側欄位是否出現班級代號（如 803、803.0、803班、CSJHS-803）
+    const classScanLimit = dateCol > 0 ? dateCol : Math.min(3, row.length);
+    for (let c = 0; c < classScanLimit; c++) {
+      const s = normalizeFullWidth(row[c]).trim();
+      if (!s || s.length > 15 || s.includes('更新') || s.includes(':')) continue;
+      const clsMatch = s.match(/(?:^|[^\d])(\d{3})(?:\.0)?(?:班)?(?:$|[^\d])/);
+      if (clsMatch) {
+        currentClassInTable = clsMatch[1];
+        allDetectedClasses.add(clsMatch[1]);
+        consumedCells.add(`${r}:${c}`);
+        break;
+      }
+    }
+
+    if (!dateStr) continue;
+
+    // 判斷下一列同一欄是否為「星期一~日」
+    const weekdayCandidate = normalizeFullWidth(nextRow[dateCol] || '').trim();
+    const hasWeekdayNextRow = /^(?:星期|週|禮拜)[一二三四五六日]$/.test(weekdayCandidate);
+
+    // 若沒有找到「節次 1~8」表頭，且下一列也不是星期列，則避免把一般廣播日期誤當課表
+    if (headerRowIdx < 0 && !hasWeekdayNextRow) continue;
+
+    consumedCells.add(`${r}:${dateCol}`);
+    if (hasWeekdayNextRow) consumedCells.add(`${r + 1}:${dateCol}`);
+
+    const effectivePeriodMap =
+      Object.keys(periodColMap).length >= 5
+        ? periodColMap
+        : Object.fromEntries(Array.from({ length: 8 }, (_, idx) => [idx + 1, dateCol + 1 + idx]));
+
+    const rowEntries = [];
+    for (let p = 1; p <= 8; p++) {
+      const colIdx = effectivePeriodMap[p];
+      if (colIdx === undefined) continue;
+      consumedCells.add(`${r}:${colIdx}`);
+      if (hasWeekdayNextRow) consumedCells.add(`${r + 1}:${colIdx}`);
+
+      const subjectText = String(row[colIdx] || '').trim();
+      const teacherText = hasWeekdayNextRow ? String(nextRow[colIdx] || '').trim() : '';
+      // 避免把右邊誤對齊到的「教務處:/學務處:/總務處:」整段當成科目
+      const isOfficeText = /^(?:教務處|學務處|總務處|輔導室)\s*[:：]/.test(normalizeFullWidth(subjectText));
+      if (!isOfficeText && (subjectText || teacherText)) {
+        rowEntries.push({
+          id: `sch-${dateStr}-p${p}-${r}`,
+          tableClass: currentClassInTable,
+          date: dateStr,
+          rawDate: rawDateLabel || dateStr,
+          weekday: hasWeekdayNextRow ? weekdayCandidate : '',
+          period: p,
+          subject: subjectText || '異動',
+          teacher: teacherText
+        });
+      }
+    }
+
+    rawScheduleEntries.push({
+      tableClass: currentClassInTable,
+      date: dateStr,
+      entries: rowEntries
+    });
+
+    if (hasWeekdayNextRow) r++;
+  }
+
+  // 篩選符合本班的課表資料（若表內只有單一班級且未標班號則全部顯示；有標班號則精準比對 803）
+  rawScheduleEntries.forEach(group => {
+    const matchesTarget =
+      !group.tableClass ||
+      (Boolean(classCode) && group.tableClass === classCode);
+    if (matchesTarget) {
+      scheduleDatesSeen.add(group.date);
+      group.entries.forEach(e => scheduleChanges.push(e));
+    }
+  });
+
+  // 3. 解析無聲廣播內容（優先以儲存格開頭「教務處: / 學務處: / 總務處: / 輔導室:」為父分類，再依【組別】拆卡）
+  const broadcasts = [];
+  const seenSignatures = new Set();
+
+  const pushBroadcast = (dept, group, content, rawIdx) => {
+    const cleanContent = String(content || '')
+      .replace(/^\s*[:：\-—]+\s*/, '')
+      .trim();
+    if (!cleanContent || isNoiseCellText(cleanContent)) return;
+    if (/^[。、，,\.\s\-—:：]+$/.test(cleanContent)) return;
+
+    const sig = `${dept}|${group}|${cleanContent}`;
+    if (seenSignatures.has(sig)) return;
+    seenSignatures.add(sig);
+
+    const normContent = normalizeFullWidth(cleanContent);
+    const isClassRelevant = classCode
+      ? new RegExp(`(?<!\\d)${classCode}(?!\\d)`).test(normContent)
+      : Boolean(cleanClassTitle.length >= 2 && normContent.includes(cleanClassTitle));
+
+    broadcasts.push({
+      id: `bc-${rawIdx}-${broadcasts.length}`,
+      department: dept || '其他',
+      group: group || '',
+      content: cleanContent,
+      isClassRelevant
+    });
+  };
+
+  rows.forEach((row, rIdx) => {
+    if (isStatusOrLunchRow(row)) return;
+    (row || []).forEach((rawCell, cIdx) => {
+      if (consumedCells.has(`${rIdx}:${cIdx}`)) return;
+      const cellText = String(rawCell || '').trim();
+      if (!cellText || isNoiseCellText(cellText)) return;
+
+      const normCell = normalizeFullWidth(cellText);
+      const deptHeaderMatch = normCell.match(/^(教務處|學務處|總務處|輔導室)\s*[:：]?\s*/);
+      let parentDept = deptHeaderMatch ? deptHeaderMatch[1] : null;
+      let bodyText = deptHeaderMatch ? cellText.slice(deptHeaderMatch[0].length).trim() : cellText;
+
+      if (/【[^】]+】/.test(bodyText)) {
+        const regex = /【([^】]+)】/g;
+        const matches = [...bodyText.matchAll(regex)];
+
+        if (matches.length > 0 && matches[0].index > 0) {
+          const lead = bodyText.slice(0, matches[0].index).trim();
+          if (lead && !isNoiseCellText(lead)) {
+            const d = parentDept || detectDepartmentByTag(lead) || '其他';
+            pushBroadcast(d, '', lead, `${rIdx}-${cIdx}-lead`);
+          }
+        }
+
+        matches.forEach((m, mIdx) => {
+          const groupName = m[1].trim();
+          const start = m.index + m[0].length;
+          const end = mIdx + 1 < matches.length ? matches[mIdx + 1].index : bodyText.length;
+          const sectionContent = bodyText.slice(start, end).trim();
+          if (!sectionContent) return;
+          const resolvedDept = parentDept || detectDepartmentByTag(groupName) || detectDepartmentByTag(sectionContent) || '其他';
+          pushBroadcast(resolvedDept, groupName, sectionContent, `${rIdx}-${cIdx}-${mIdx}`);
+        });
+      } else {
+        const resolvedDept = parentDept || detectDepartmentByTag(bodyText) || '其他';
+        pushBroadcast(resolvedDept, '', bodyText, `${rIdx}-${cIdx}`);
+      }
+    });
+  });
+
+  // 保留前 12 列精簡預覽供除錯檢視
+  const debugRows = rows.slice(0, 12).map((row, idx) => ({
+    rowIdx: idx + 1,
+    cells: (row || []).slice(0, 12).map(c => String(c || '').trim().slice(0, 24))
+  }));
+
+  return {
+    broadcasts,
+    scheduleChanges,
+    scheduleDates: Array.from(scheduleDatesSeen).sort(),
+    debugInfo: {
+      targetClassCode: classCode || '(無3碼)',
+      detectedClasses: Array.from(allDetectedClasses),
+      headerRow: headerRowIdx >= 0 ? headerRowIdx + 1 : '未偵測',
+      periodColsCount: Object.keys(periodColMap).length,
+      debugRows
+    }
+  };
+};
+
+// 相容 CSV 字串入口
+const parseSchoolSheetData = (csvText, classTitle) => {
+  return parseSchoolSheetRows(parseCSVRows(csvText), classTitle);
+};
+
+// 比對廣播文字是否點名到本班學生（支援 80305、803-05、803班5號、803 1、5、12號 與學生姓名，並回傳比對依據防誤判）
+const matchStudentsInBroadcast = (text, classTitle, students) => {
+  const matchedMap = new Map(); // seatNum -> Set(reason)
+  const addMatch = (seatNum, reason) => {
+    if (seatNum < 1 || seatNum > 50) return;
+    if (!matchedMap.has(seatNum)) matchedMap.set(seatNum, new Set());
+    matchedMap.get(seatNum).add(reason);
+  };
+
+  const norm = normalizeFullWidth(text);
+  const classCode = getClassCodeDigits(classTitle); // 嚴格 3 位數班級代號（如 CSJHS-803 -> 803）
+  const cleanClassTitle = normalizeFullWidth(classTitle).trim();
+
+  // 1. 姓名比對（長度 >= 2）
+  students.forEach(s => {
+    const cleanName = String(s.name || '').trim();
+    if (cleanName.length >= 2 && text.includes(cleanName)) {
+      addMatch(Number(s.number), `姓名：${cleanName}`);
+    }
+  });
+
+  if (classCode) {
+    // 2. 五碼連寫（如 80305、80317）— 嚴格限定 3 碼班號 + 2 碼座號
+    const fiveDigitRegex = new RegExp(`(?<!\\d)${classCode}(\\d{2})(?!\\d)`, 'g');
+    let m;
+    while ((m = fiveDigitRegex.exec(norm)) !== null) {
+      addMatch(Number(m[1]), `座號代碼：${m[0]}`);
+    }
+
+    // 3. 分隔符號寫法（如 803-05、803-5、803_5）
+    const sepRegex = new RegExp(`(?<!\\d)${classCode}[-_](\\d{1,2})(?!\\d)`, 'g');
+    while ((m = sepRegex.exec(norm)) !== null) {
+      addMatch(Number(m[1]), `座號代碼：${m[0]}`);
+    }
+
+    // 4. 班級列舉格式（如 803班5號、803 1、5、12號）
+    const listRegex = new RegExp(`(?<!\\d)${classCode}\\s*班?\\s*([0-9]{1,2}(?:\\s*[、,，\\s]\\s*[0-9]{1,2})*)\\s*號`, 'g');
+    while ((m = listRegex.exec(norm)) !== null) {
+      const nums = m[1].match(/\d{1,2}/g) || [];
+      nums.forEach(n => addMatch(Number(n), `班級點名：${m[0]}`));
+    }
+  } else if (cleanClassTitle.length >= 2) {
+    // 非三位數班級名稱（例如「二班」）：必須完整出現「二班」加上座號與「號」字，避免單字「二」或「2」誤判
+    const escapedTitle = escapeRegexStr(cleanClassTitle);
+    const namedListRegex = new RegExp(`${escapedTitle}\\s*([0-9]{1,2}(?:\\s*[、,，\\s]\\s*[0-9]{1,2})*)\\s*號`, 'g');
+    let m;
+    while ((m = namedListRegex.exec(norm)) !== null) {
+      const nums = m[1].match(/\d{1,2}/g) || [];
+      nums.forEach(n => addMatch(Number(n), `班級點名：${m[0]}`));
+    }
+  }
+
+  return Array.from(matchedMap.entries()).map(([num, reasonsSet]) => ({
+    num,
+    reasons: Array.from(reasonsSet)
+  }));
 };
 
 // 深度合併並解析各種舊版輔導紀錄格式
@@ -903,61 +830,33 @@ function AttendanceBoard({
 }) {
   const [now, setNow] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState(getTodayStr());
-  const [mode, setMode] = useState('late'); // 'late' | 'leave' | 'truant' | 'contact' | 'collect'
+  const [mode, setMode] = useState('late');
   const [isTeacherView, setIsTeacherView] = useState(true);
   const [editingStudent, setEditingStudent] = useState(null);
   const [popEffects, setPopEffects] = useState({});
 
-  // 大屏防誤觸鎖定狀態（未登入老師時預設鎖定，確保學生看到的就是鎖定畫面）
   const [isScreenLocked, setIsScreenLocked] = useState(!isAdmin);
   const [showUnlockModal, setShowUnlockModal] = useState(false);
   const [unlockPwd, setUnlockPwd] = useState('');
   const [unlockErr, setUnlockErr] = useState('');
 
-  // 學生自助遲到報到確認彈窗（鎖定模式下點座位觸發，防路過誤觸）
   const [studentSelfLateTarget, setStudentSelfLateTarget] = useState(null);
-
-  // 請假假別選擇彈窗（公假 / 事假 / 病假）
   const [leaveTypeTarget, setLeaveTypeTarget] = useState(null);
-
-  // 遲到學生二次點擊後續處理彈窗（登記到校時間 / 改請假 / 改曠課 / 恢復準時）
   const [lateFollowUpTarget, setLateFollowUpTarget] = useState(null);
-
-  // 上課時直接點擊盾牌使用／註記彈窗
   const [shieldTargetStudent, setShieldTargetStudent] = useState(null);
 
-  // 「請幫老師轉達」分天備忘錄編輯彈窗狀態（內容直接顯示於看板上）
   const [showEditMemoModal, setShowEditMemoModal] = useState(false);
   const [memoEditDate, setMemoEditDate] = useState(getTodayStr());
   const [memoDraft, setMemoDraft] = useState('');
 
-  // 無聲廣播管理與學生點擊「💡 廣播點名」詳情彈窗狀態
-  const [showBroadcastModal, setShowBroadcastModal] = useState(false);
-  const [broadcastDraft, setBroadcastDraft] = useState('');
-  const [viewingBroadcastStudent, setViewingBroadcastStudent] = useState(null);
-
-  // Google 試算表無聲廣播自動抓取狀態
-  const [sheetBroadcasts, setSheetBroadcasts] = useState([]);
-  const [sheetScheduleItems, setSheetScheduleItems] = useState([]);
-  const [sheetUpdatedAt, setSheetUpdatedAt] = useState('');
-  const [broadcastLoading, setBroadcastLoading] = useState(false);
-  const [broadcastError, setBroadcastError] = useState('');
-  const [broadcastLastSync, setBroadcastLastSync] = useState('');
-  const [broadcastScope, setBroadcastScope] = useState('today'); // 'today' | 'recent'
-  const [broadcastLayoutMode, setBroadcastLayoutMode] = useState('grid'); // 'grid' (A 四宮格) | 'tabs' (B 分頁標籤)
-  const [broadcastActiveTab, setBroadcastActiveTab] = useState('all');
-
-  // 收件追蹤狀態
   const [activeCollectionId, setActiveCollectionId] = useState(null);
   const [newCollectionTitle, setNewCollectionTitle] = useState('');
-
-  // 速報表送出狀態 ('idle' | 'sending' | 'done' | 'error')
   const [reportStatus, setReportStatus] = useState('idle');
 
-  // 幸運抽籤狀態與動畫控制
+  // 幸運抽籤狀態
   const [showDrawModal, setShowDrawModal] = useState(false);
   const [drawCount, setDrawCount] = useState(1);
-  const [drawGender, setDrawGender] = useState('all'); // 'all' | '男' | '女'
+  const [drawGender, setDrawGender] = useState('all');
   const [drawExcludeAbsent, setDrawExcludeAbsent] = useState(true);
   const [drawNoRepeat, setDrawNoRepeat] = useState(true);
   const [drawnHistory, setDrawnHistory] = useState([]);
@@ -965,6 +864,19 @@ function AttendanceBoard({
   const [rollingPreview, setRollingPreview] = useState([]);
   const [drawWinners, setDrawWinners] = useState([]);
   const drawTimerRef = useRef(null);
+
+  // 校園無聲廣播與代調課同步狀態
+  const [sheetBroadcasts, setSheetBroadcasts] = useState([]);
+  const [sheetScheduleChanges, setSheetScheduleChanges] = useState([]);
+  const [sheetScheduleDates, setSheetScheduleDates] = useState([]);
+  const [sheetDebugInfo, setSheetDebugInfo] = useState(null);
+  const [showScheduleDebug, setShowScheduleDebug] = useState(false);
+  const [broadcastSyncing, setBroadcastSyncing] = useState(false);
+  const [broadcastLastSync, setBroadcastLastSync] = useState('');
+  const [broadcastError, setBroadcastError] = useState('');
+  const [broadcastLayoutMode, setBroadcastLayoutMode] = useState('grid'); // 'grid' (A 四宮格) | 'tabs' (B 分頁)
+  const [broadcastActiveDeptTab, setBroadcastActiveDeptTab] = useState('全部');
+  const [broadcastDetailModal, setBroadcastDetailModal] = useState(null); // { student, items }
 
   useEffect(() => {
     return () => {
@@ -981,107 +893,67 @@ function AttendanceBoard({
     return () => clearInterval(timer);
   }, []);
 
-  // 自動抓取學校 Google 試算表無聲廣播（開啟即抓，並每 60 秒自動背景同步）
+  // 自動連線抓取 Google 試算表無聲廣播與代調課（依序嘗試原始 CSV、gviz JSON、gviz CSV）
   const loadSchoolBroadcasts = async (isManual = false) => {
-    setBroadcastLoading(true);
+    setBroadcastSyncing(true);
+    setBroadcastError('');
     try {
-      const { broadcasts: items, scheduleItems, sheetUpdatedAt: updatedLabel } = await fetchSchoolBroadcastsFromSheet();
-      setSheetBroadcasts(items);
-      setSheetScheduleItems(scheduleItems);
-      setSheetUpdatedAt(updatedLabel || '');
-      setBroadcastError('');
+      let parsedRows = null;
+      let usedSource = '';
+      let lastErr = null;
+
+      const attempts = [
+        { name: 'gviz-json', url: BROADCAST_GVIZ_JSON_URL, type: 'gviz-json' },
+        { name: 'gviz-csv', url: BROADCAST_CSV_URL, type: 'csv' },
+        { name: 'export-csv', url: BROADCAST_EXPORT_CSV_URL, type: 'csv' }
+      ];
+
+      for (const att of attempts) {
+        try {
+          const resp = await fetch(`${att.url}&_t=${Date.now()}`, { cache: 'no-store' });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const txt = await resp.text();
+          if (!txt || txt.trim().startsWith('<!DOCTYPE html') || txt.trim().startsWith('<html')) {
+            throw new Error('回傳非資料格式（請確認試算表公開權限）');
+          }
+          parsedRows = att.type === 'gviz-json' ? parseGvizJsonToRows(txt) : parseCSVRows(txt);
+          if (parsedRows && parsedRows.length > 0) {
+            usedSource = att.name;
+            break;
+          }
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+
+      if (!parsedRows) throw lastErr || new Error('無法讀取試算表內容');
+
+      const parsed = parseSchoolSheetRows(parsedRows, classTitle);
+      setSheetBroadcasts(parsed.broadcasts);
+      setSheetScheduleChanges(parsed.scheduleChanges);
+      setSheetScheduleDates(parsed.scheduleDates);
+      setSheetDebugInfo({ ...parsed.debugInfo, source: usedSource });
       const t = new Date();
       setBroadcastLastSync(`${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`);
-      if (isManual) showToast(`🔄 已同步學校無聲廣播（${items.length} 則廣播、${scheduleItems.length} 筆代調課）`);
+      if (isManual) showToast(`✅ 已同步（代調課 ${parsed.scheduleChanges.length} 筆、公告 ${parsed.broadcasts.length} 則）`);
     } catch (err) {
-      console.warn('無聲廣播試算表同步失敗：', err);
-      setBroadcastError(err?.message || '無法讀取試算表');
-      if (isManual) showToast('⚠️ 無法讀取無聲廣播試算表，請確認共用權限');
+      console.warn('Broadcast sheet fetch error:', err);
+      setBroadcastError(err?.message || '讀取失敗');
     } finally {
-      setBroadcastLoading(false);
+      setBroadcastSyncing(false);
     }
   };
 
   useEffect(() => {
     loadSchoolBroadcasts(false);
-    const poll = setInterval(() => loadSchoolBroadcasts(false), 60000);
-    return () => clearInterval(poll);
-  }, []);
+    const interval = setInterval(() => loadSchoolBroadcasts(false), 60000);
+    return () => clearInterval(interval);
+  }, [classTitle]);
 
   const records = attendanceData?.records || {};
   const stats = attendanceData?.stats || {};
   const dailyMemos = attendanceData?.dailyMemos || {};
   const currentMemoObj = dailyMemos[selectedDate] || (selectedDate === getTodayStr() && attendanceData?.teacherMemo?.text ? attendanceData.teacherMemo : { text: '', updatedAt: '' });
-  const broadcasts = Array.isArray(attendanceData?.broadcasts) ? attendanceData.broadcasts : [];
-
-  // 取得本班數字代號（例如 803），用於比對代調課課表與廣播是否提到本班
-  const currentClassCode = useMemo(() => {
-    const m = String(classTitle || '').match(/\d+/);
-    return m ? m[0] : '';
-  }, [classTitle]);
-
-  // 篩選本班的代調課課表項目（顯示當日與後續日期的調課／代課資訊）
-  const classScheduleBroadcasts = useMemo(() => {
-    return sheetScheduleItems.filter(item =>
-      !item.classCode || !currentClassCode || String(item.classCode) === String(currentClassCode)
-    );
-  }, [sheetScheduleItems, currentClassCode]);
-
-  const sheetTodayBroadcasts = useMemo(
-    () => sheetBroadcasts.filter(b => !b.dateStr || b.dateStr === selectedDate),
-    [sheetBroadcasts, selectedDate]
-  );
-
-  const visibleSheetBroadcasts = useMemo(() => {
-    if (broadcastScope === 'today') return sheetTodayBroadcasts;
-    return sheetBroadcasts.slice(0, 20);
-  }, [broadcastScope, sheetTodayBroadcasts, sheetBroadcasts]);
-
-  // 合併「課表代調課」、「試算表自動抓取」與「導師手動補充」的無聲廣播
-  const allActiveBroadcasts = useMemo(() => {
-    const manualTagged = broadcasts.map(b => {
-      const text = b.text || '';
-      const prefixInfo = detectOfficePrefix(text);
-      return {
-        ...b,
-        source: 'manual',
-        unit: b.unit || prefixInfo?.detectedUnit || '',
-        searchText: text,
-        category: b.category || classifyBroadcastCategory(text, '')
-      };
-    });
-    return [...classScheduleBroadcasts, ...manualTagged, ...visibleSheetBroadcasts];
-  }, [classScheduleBroadcasts, broadcasts, visibleSheetBroadcasts]);
-
-  // 依「代調課 / 教務處 / 學務處 / 總務處 / 輔導室 / 其他」自動分群
-  const categorizedBroadcasts = useMemo(() => {
-    const groups = {
-      substitute: [],
-      academic: [],
-      student: [],
-      general: [],
-      counseling: [],
-      other: []
-    };
-    allActiveBroadcasts.forEach(item => {
-      const cat = item.category && groups[item.category] ? item.category : classifyBroadcastCategory(item.searchText || item.text, item.unit);
-      groups[cat].push(item);
-    });
-    return groups;
-  }, [allActiveBroadcasts]);
-
-  // 計算每位學生目前被哪些無聲廣播點名
-  const studentBroadcastMap = useMemo(() => {
-    const map = {};
-    allActiveBroadcasts.forEach(item => {
-      const matched = parseBroadcastMatches(item?.searchText || item?.text || '', classTitle, students);
-      matched.forEach(stuNum => {
-        if (!map[stuNum]) map[stuNum] = [];
-        map[stuNum].push(item);
-      });
-    });
-    return map;
-  }, [allActiveBroadcasts, classTitle, students]);
   const collections = Array.isArray(attendanceData?.collections) ? attendanceData.collections : [];
   const activeCollections = useMemo(() => collections.filter(c => !c.archived), [collections]);
   const activeCollection = useMemo(
@@ -1099,6 +971,40 @@ function AttendanceBoard({
     });
     return map;
   }, [students]);
+
+  // 建立每位學生被無聲廣播點名的清單，供座位亮燈與點擊查看詳情
+  const studentBroadcastMap = useMemo(() => {
+    const map = {};
+    sheetBroadcasts.forEach(item => {
+      const matches = matchStudentsInBroadcast(item.content, classTitle, students);
+      matches.forEach(({ num, reasons }) => {
+        const key = String(num);
+        if (!map[key]) map[key] = [];
+        map[key].push({ ...item, matchReasons: reasons });
+      });
+    });
+    return map;
+  }, [sheetBroadcasts, classTitle, students]);
+
+  // 依四大處室與「其他」分組無聲廣播
+  const broadcastsByDept = useMemo(() => {
+    const grouped = { 教務處: [], 學務處: [], 總務處: [], 輔導室: [], 其他: [] };
+    sheetBroadcasts.forEach(item => {
+      if (grouped[item.department]) grouped[item.department].push(item);
+      else grouped.其他.push(item);
+    });
+    return grouped;
+  }, [sheetBroadcasts]);
+
+  // 當日與近期代調課整理
+  const todayScheduleChanges = useMemo(
+    () => sheetScheduleChanges.filter(ch => ch.date === selectedDate),
+    [sheetScheduleChanges, selectedDate]
+  );
+  const upcomingScheduleChanges = useMemo(
+    () => sheetScheduleChanges.filter(ch => ch.date !== selectedDate),
+    [sheetScheduleChanges, selectedDate]
+  );
 
   const weekDates = useMemo(() => getWeekDates(selectedDate), [selectedDate]);
   const weekdaysMonToFri = useMemo(() => weekDates.slice(0, 5), [weekDates]);
@@ -1140,10 +1046,7 @@ function AttendanceBoard({
     const nextVal = !todayRecord.noContactBook;
     onUpdateAttendance({
       ...attendanceData,
-      records: {
-        ...records,
-        [selectedDate]: { ...todayRecord, noContactBook: nextVal }
-      }
+      records: { ...records, [selectedDate]: { ...todayRecord, noContactBook: nextVal } }
     });
     showToast(nextVal ? '✅ 已設定今日不用繳聯絡簿' : '📓 已恢復今日聯絡簿點名');
   };
@@ -1168,24 +1071,14 @@ function AttendanceBoard({
     if (isScreenLocked) return;
     const title = newCollectionTitle.trim();
     if (!title) return;
-    const newItem = {
-      id: `col-${Date.now()}`,
-      title,
-      date: selectedDate,
-      submitted: [],
-      archived: false
-    };
-    onUpdateAttendance({
-      ...attendanceData,
-      collections: [newItem, ...collections]
-    });
+    const newItem = { id: `col-${Date.now()}`, title, date: selectedDate, submitted: [], archived: false };
+    onUpdateAttendance({ ...attendanceData, collections: [newItem, ...collections] });
     setActiveCollectionId(newItem.id);
     setNewCollectionTitle('');
     setMode('collect');
     showToast(`📋 已新增收件項目「${title}」，點選座位即可登記已繳交`);
   };
 
-  // 開啟指定日期的分天轉達備忘錄編輯彈窗
   const handleOpenEditMemo = (dateStr = selectedDate) => {
     setMemoEditDate(dateStr);
     const existing = dailyMemos[dateStr]?.text || (dateStr === getTodayStr() ? attendanceData?.teacherMemo?.text || '' : '');
@@ -1193,69 +1086,20 @@ function AttendanceBoard({
     setShowEditMemoModal(true);
   };
 
-  // 儲存分天轉達備忘錄並同步至教室大屏
   const handleSaveTeacherMemo = (e) => {
     e.preventDefault();
     const clean = memoDraft.trim();
     const updatedAt = clean ? `${new Date().toLocaleDateString('zh-TW')} ${timeHM}` : '';
     const nextDailyMemos = { ...dailyMemos };
-    if (clean) {
-      nextDailyMemos[memoEditDate] = { text: clean, updatedAt };
-    } else {
-      delete nextDailyMemos[memoEditDate];
-    }
-    const nextPayload = {
-      ...attendanceData,
-      dailyMemos: nextDailyMemos
-    };
-    if (memoEditDate === getTodayStr()) {
-      nextPayload.teacherMemo = { text: clean, updatedAt };
-    }
+    if (clean) nextDailyMemos[memoEditDate] = { text: clean, updatedAt };
+    else delete nextDailyMemos[memoEditDate];
+    const nextPayload = { ...attendanceData, dailyMemos: nextDailyMemos };
+    if (memoEditDate === getTodayStr()) nextPayload.teacherMemo = { text: clean, updatedAt };
     onUpdateAttendance(nextPayload);
     setShowEditMemoModal(false);
     showToast(clean ? `📢 已儲存【${memoEditDate}】轉達備忘錄並同步大屏！` : `🗑️ 已清空【${memoEditDate}】轉達備忘錄`);
   };
 
-  // 新增無聲廣播（自動比對本班座號／姓名並亮燈）
-  const handleAddBroadcast = (e) => {
-    e.preventDefault();
-    const clean = broadcastDraft.trim();
-    if (!clean) return;
-    const matched = parseBroadcastMatches(clean, classTitle, students);
-    const newItem = {
-      id: `bc-${Date.now()}`,
-      text: clean,
-      createdAt: `${new Date().toLocaleDateString('zh-TW')} ${timeHM}`
-    };
-    onUpdateAttendance({
-      ...attendanceData,
-      broadcasts: [newItem, ...broadcasts]
-    });
-    setBroadcastDraft('');
-    setShowBroadcastModal(false);
-    showToast(
-      matched.length > 0
-        ? `💡 已發布無聲廣播，已自動亮燈提醒 ${matched.length} 位同學！`
-        : '📣 已發布無聲廣播並同步至教室大屏'
-    );
-  };
-
-  const handleDeleteBroadcast = (id) => {
-    onUpdateAttendance({
-      ...attendanceData,
-      broadcasts: broadcasts.filter(b => b.id !== id)
-    });
-    showToast('🗑️ 已移除該則無聲廣播');
-  };
-
-  const handleClearBroadcasts = () => {
-    openConfirm('確定要清空目前所有無聲廣播嗎？', () => {
-      onUpdateAttendance({ ...attendanceData, broadcasts: [] });
-      showToast('🧹 已清空所有無聲廣播');
-    });
-  };
-
-  // 學生自助確認遲到（第一次點＝登記遲到；第二次點＝登記到校時間）
   const handleConfirmStudentSelfLate = () => {
     if (!studentSelfLateTarget) return;
     const { student: stu, step } = studentSelfLateTarget;
@@ -1283,7 +1127,6 @@ function AttendanceBoard({
     setStudentSelfLateTarget(null);
   };
 
-  // 老師選擇請假假別（公假 / 事假 / 病假）
   const handleSelectLeaveType = (student, leaveType) => {
     if (!student || isScreenLocked) return;
     const key = String(student.number);
@@ -1299,7 +1142,6 @@ function AttendanceBoard({
     setLeaveTypeTarget(null);
   };
 
-  // 老師針對已標記「遲到」的學生再次點擊後的處理（登記到校時間 / 改請假假別 / 改曠課 / 恢復準時）
   const handleLateFollowUpAction = (actionType, leaveType = '') => {
     if (!lateFollowUpTarget) return;
     const { student, customTime } = lateFollowUpTarget;
@@ -1348,7 +1190,6 @@ function AttendanceBoard({
     if (!student) return;
     const key = String(student.number);
 
-    // 鎖定模式（學生大屏）：第一次點＝登記遲到；第二次點＝登記到校時間
     if (isScreenLocked) {
       const prev = todayRecord.students?.[key] || { status: 'ontime' };
       if (prev.status === 'late') {
@@ -1476,11 +1317,7 @@ function AttendanceBoard({
       ...attendanceData,
       records: {
         ...records,
-        [selectedDate]: {
-          ...todayRecord,
-          settled: true,
-          preSettleStats
-        }
+        [selectedDate]: { ...todayRecord, settled: true, preSettleStats }
       },
       stats: newStats
     });
@@ -1502,7 +1339,6 @@ function AttendanceBoard({
     });
   };
 
-  // 上課時直接點擊學生盾牌：登記使用掉 1 張盾牌（折抵任務）
   const handleDirectUseShield = (student) => {
     if (!student || isScreenLocked) return;
     const key = String(student.number);
@@ -1511,31 +1347,24 @@ function AttendanceBoard({
       showToast(`⚠️ ${student.number}號 ${student.name} 目前沒有 🛡️ 盾牌喔！`);
       return;
     }
-
     const nextShields = st.shields - 1;
     const prevRec = todayRecord.students?.[key] || { status: 'ontime', time: '', contactBookSubmitted: false };
     const nextUsedCount = (Number(prevRec.usedShields) || 0) + 1;
-
     onUpdateAttendance({
       ...attendanceData,
       records: {
         ...records,
         [selectedDate]: {
           ...todayRecord,
-          students: {
-            ...(todayRecord.students || {}),
-            [key]: { ...prevRec, usedShields: nextUsedCount }
-          }
+          students: { ...(todayRecord.students || {}), [key]: { ...prevRec, usedShields: nextUsedCount } }
         }
       },
       stats: { ...stats, [key]: { ...st, shields: nextShields } }
     });
-
     triggerPop(key, '🛡️ 已用 1 張盾牌！', 'indigo');
     showToast(`🛡️ 已登記 ${student.number}號 ${student.name} 使用掉 1 張盾牌（剩餘 ${nextShields} 張）`);
   };
 
-  // 誤按復原：退回今日已使用的 1 張盾牌
   const handleUndoDirectUseShield = (student) => {
     if (!student || isScreenLocked) return;
     const key = String(student.number);
@@ -1543,25 +1372,19 @@ function AttendanceBoard({
     const prevRec = todayRecord.students?.[key] || { status: 'ontime', time: '', contactBookSubmitted: false };
     const prevUsed = Number(prevRec.usedShields) || 0;
     if (prevUsed <= 0) return;
-
     const nextShields = st.shields + 1;
     const nextUsedCount = prevUsed - 1;
-
     onUpdateAttendance({
       ...attendanceData,
       records: {
         ...records,
         [selectedDate]: {
           ...todayRecord,
-          students: {
-            ...(todayRecord.students || {}),
-            [key]: { ...prevRec, usedShields: nextUsedCount }
-          }
+          students: { ...(todayRecord.students || {}), [key]: { ...prevRec, usedShields: nextUsedCount } }
         }
       },
       stats: { ...stats, [key]: { ...st, shields: nextShields } }
     });
-
     triggerPop(key, '↩️ 已退回 1 張盾牌', 'amber');
     showToast(`↩️ 已退回 ${student.number}號 ${student.name} 的 1 張盾牌（目前 ${nextShields} 張）`);
   };
@@ -1622,16 +1445,12 @@ function AttendanceBoard({
       const st = getStat(key);
       const contactLabel = todayRecord.noContactBook ? '今日免收' : (rec.status === 'leave' || rec.status === 'truant') ? '缺席' : rec.contactBookSubmitted ? '已繳交' : '未繳交';
       const statusText = rec.status === 'late' ? '遲到' : rec.status === 'leave' ? getLeaveLabel(rec) : rec.status === 'truant' ? '曠課(未告知)' : '準時';
-      return [
-        s.number, s.name, statusText, rec.time || '', contactLabel,
-        weeklyLateMap[key] || 0, st.accumulatedLate, st.streak, st.shields
-      ];
+      return [s.number, s.name, statusText, rec.time || '', contactLabel, weeklyLateMap[key] || 0, st.accumulatedLate, st.streak, st.shields];
     });
     downloadCSV(`${classTitle}_早自習點名_${selectedDate}.csv`, headers, rows);
     showToast('📥 已匯出點名統計 CSV');
   };
 
-  // 自動整理當日各假別與曠課座號（供一鍵送出速報表使用）
   const reportLists = useMemo(() => {
     const sick = [];
     const personal = [];
@@ -1651,13 +1470,10 @@ function AttendanceBoard({
     return { sick, personal, official, absent };
   }, [students, todayRecord]);
 
-  // 一鍵送出每日出缺勤速報表至 Google 表單（無需解鎖即可使用）
   const handleSubmitSpeedReport = () => {
     if (reportStatus === 'sending') return;
     const numMatch = String(classTitle || '').match(/\d+/);
-    const cleanClassCode = numMatch
-      ? numMatch[0]
-      : (String(classTitle || '').replace(/班$/, '').trim() || '803');
+    const cleanClassCode = numMatch ? numMatch[0] : (String(classTitle || '').replace(/班$/, '').trim() || '803');
     const formatSeatList = (arr) => (arr.length > 0 ? arr.map(n => `${n}號`).join('、') : '無');
     const confirmMsg =
       `確定要送出 ${cleanClassCode} 班（${selectedDate}）速報表嗎？\n\n` +
@@ -1671,7 +1487,6 @@ function AttendanceBoard({
       try {
         const formData = new URLSearchParams();
         formData.append('entry.1852037280', cleanClassCode);
-
         const appendSeats = (type, seatsArr) => {
           seatsArr.forEach(seat => {
             const num = parseInt(seat, 10);
@@ -1680,18 +1495,12 @@ function AttendanceBoard({
             if (fieldId) formData.append(fieldId, String(num % 10));
           });
         };
-
         appendSeats('sick', reportLists.sick);
         appendSeats('personal', reportLists.personal);
         appendSeats('official', reportLists.official);
         appendSeats('absent', reportLists.absent);
 
-        await fetch(REPORT_FORM_URL, {
-          method: 'POST',
-          mode: 'no-cors',
-          body: formData
-        });
-
+        await fetch(REPORT_FORM_URL, { method: 'POST', mode: 'no-cors', body: formData });
         setReportStatus('done');
         showToast(`✅ 已成功送出 ${cleanClassCode} 班今日速報表！`);
         setTimeout(() => setReportStatus('idle'), 4000);
@@ -1758,7 +1567,6 @@ function AttendanceBoard({
 
   const todayContactUnsubmittedCount = todayUnsubmittedContactList.length;
 
-  // 符合抽籤條件的候選學生名單
   const eligibleDrawPool = useMemo(() => {
     const historySet = new Set(drawnHistory.map(String));
     return students.filter(s => {
@@ -1847,14 +1655,14 @@ function AttendanceBoard({
     const isCollected = activeCollection ? ensureArray(activeCollection.submitted).map(String).includes(key) : false;
     const isDrawnWinner = drawWinners.some(w => String(w.number) === key);
     const isWeeklyLateAlert = weekLate >= 3;
-    const matchedBroadcasts = studentBroadcastMap[key] || [];
-    const hasBroadcast = matchedBroadcasts.length > 0;
+    const stuBroadcasts = studentBroadcastMap[key] || [];
+    const hasBroadcastMention = stuBroadcasts.length > 0;
 
     const cardBg =
       isDrawnWinner
         ? 'bg-[#ECEFF1] border-[#5C7488] ring-4 ring-[#5C7488]/45 shadow-md scale-[1.02]'
-        : hasBroadcast
-        ? 'bg-[#FFF8E1] border-[#E0A83B] ring-4 ring-[#F5C55B]/60 shadow-md'
+        : hasBroadcastMention
+        ? 'bg-[#FFF9E6] border-[#D99B26] ring-4 ring-[#F5C542]/60 shadow-md'
         : isWeeklyLateAlert
         ? 'bg-[#FFEFE2] border-[#D9534F] ring-2 ring-[#E67E22]/75 shadow-md'
         : rec.status === 'late'
@@ -1920,57 +1728,57 @@ function AttendanceBoard({
           </div>
 
           <div className="flex flex-wrap gap-1 mt-1">
-            {hasBroadcast && (
+            {hasBroadcastMention && (
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  setViewingBroadcastStudent({ student, items: matchedBroadcasts });
+                  setBroadcastDetailModal({ student, items: stuBroadcasts });
                 }}
                 title="點擊查看無聲廣播內容"
-                className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#D99B26] hover:bg-[#B8801A] text-white shadow-sm animate-pulse"
+                className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black bg-[#D99B26] hover:bg-[#B8801A] text-white shadow-sm animate-pulse leading-none"
               >
                 💡 廣播點名
               </button>
             )}
             {isDrawnWinner && (
-              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#5C7488] text-white animate-pulse">
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black bg-[#5C7488] text-white animate-pulse leading-none">
                 🎯 中籤
               </span>
             )}
             {rec.status === 'late' && (
-              <span className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none text-white ${rec.time ? 'bg-[#7A848D]' : 'bg-[#976666]'}`}>
+              <span className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black text-white leading-none ${rec.time ? 'bg-[#7A848D]' : 'bg-[#976666]'}`}>
                 {rec.time ? `⏰ ${rec.time}到` : '⏳ 遲到(未到)'}
               </span>
             )}
             {rec.status === 'leave' && (
-              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#8A8A96] text-white">
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black bg-[#8A8A96] text-white leading-none">
                 🏥 {getLeaveLabel(rec)}
               </span>
             )}
             {rec.status === 'truant' && (
-              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#8C533E] text-white">
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black bg-[#8C533E] text-white leading-none">
                 🚨 曠課
               </span>
             )}
             {!todayRecord.noContactBook && rec.status !== 'leave' && rec.status !== 'truant' && (
               rec.contactBookSubmitted ? (
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#738A75] text-white">
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black bg-[#738A75] text-white leading-none">
                   📓 已交
                 </span>
               ) : mode === 'contact' ? (
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-white/85 text-[#8A5B5B] border border-[#C09D9B]">
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black bg-white/85 text-[#8A5B5B] border border-[#C09D9B] leading-none">
                   📓 未交
                 </span>
               ) : null
             )}
             {mode === 'collect' && activeCollection && (
               isCollected ? (
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#5C7488] text-white">
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black bg-[#5C7488] text-white leading-none">
                   ✅ 已收件
                 </span>
               ) : (
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-white/90 text-[#976666] border border-[#976666]/50">
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black bg-white/90 text-[#976666] border border-[#976666]/50 leading-none">
                   ⏳ 未交
                 </span>
               )
@@ -2138,7 +1946,7 @@ function AttendanceBoard({
         </div>
       </div>
 
-      {/* 「📢 請幫老師轉達」直接展開顯示區塊（無需點擊即清晰可見） */}
+      {/* 「📢 請幫老師轉達」直接展開顯示區塊 */}
       {(currentMemoObj.text || !isScreenLocked) && (
         <div className="bg-[#FAF8F5] border-2 border-[#C09D9B] rounded-2xl p-3.5 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
           <div className="flex items-start gap-2.5 flex-1 min-w-0">
@@ -2174,28 +1982,27 @@ function AttendanceBoard({
         </div>
       )}
 
-      {/* 「💡 無聲廣播」區塊（自動分類：代調課＋四大處室＋其他，支援 A 四宮格／B 分頁模式切換） */}
-      <div className="bg-[#FFFBEB] border-2 border-[#E0A83B] rounded-2xl p-3.5 shadow-sm space-y-2.5">
+      {/* 💡 校園無聲廣播 ＆ 代調課看板（支援 A 四宮格 / B 分頁即時切換） */}
+      <div className="bg-[#FAF8F5] border-2 border-[#99A8B5] rounded-2xl p-3.5 shadow-sm space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-black text-[#9A6700]">
-              💡 校園無聲廣播（顯示 {allActiveBroadcasts.length} 則）
+            <span className="text-sm font-black text-[#3F5364] flex items-center gap-1.5">
+              💡 校園無聲廣播 ＆ 代調課
             </span>
-            {(broadcastLastSync || sheetUpdatedAt) && (
-              <span className="text-[11px] font-bold text-[#9A7A3A] bg-white/80 px-2 py-0.5 rounded-full border border-[#F0D28A]">
-                ✅ {sheetUpdatedAt ? `試算表 ${sheetUpdatedAt}・` : ''}已同步 {broadcastLastSync}（每分鐘更新）
-              </span>
+            <span className="px-2 py-0.5 rounded-full bg-[#EDF1F4] text-[#5C7488] text-[11px] font-black">
+              共 {sheetBroadcasts.length} 則公告
+            </span>
+            {broadcastLastSync && (
+              <span className="text-[11px] font-bold text-[#7A848D]">更新：{broadcastLastSync}</span>
             )}
           </div>
-
           <div className="flex flex-wrap items-center gap-1.5">
-            {/* A 四宮格 vs B 分頁標籤 模擬切換 */}
-            <div className="inline-flex bg-white p-0.5 rounded-xl border border-[#E0A83B]" title="切換排版樣式比較">
+            <div className="inline-flex bg-[#EFECE6] p-0.5 rounded-xl border border-[#DBD2C9]">
               <button
                 type="button"
                 onClick={() => setBroadcastLayoutMode('grid')}
-                className={`px-2.5 py-1 rounded-lg text-xs font-black transition ${
-                  broadcastLayoutMode === 'grid' ? 'bg-[#5C7488] text-white' : 'text-[#5C7488] hover:bg-[#EDF1F4]'
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition ${
+                  broadcastLayoutMode === 'grid' ? 'bg-[#5C7488] text-white shadow-sm' : 'text-[#5B656E] hover:bg-white/70'
                 }`}
               >
                 ⊞ 四宮格 (A)
@@ -2203,314 +2010,306 @@ function AttendanceBoard({
               <button
                 type="button"
                 onClick={() => setBroadcastLayoutMode('tabs')}
-                className={`px-2.5 py-1 rounded-lg text-xs font-black transition ${
-                  broadcastLayoutMode === 'tabs' ? 'bg-[#5C7488] text-white' : 'text-[#5C7488] hover:bg-[#EDF1F4]'
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition ${
+                  broadcastLayoutMode === 'tabs' ? 'bg-[#5C7488] text-white shadow-sm' : 'text-[#5B656E] hover:bg-white/70'
                 }`}
               >
                 📑 分頁 (B)
               </button>
             </div>
-
-            <div className="inline-flex bg-white p-0.5 rounded-xl border border-[#E0A83B]">
-              <button
-                type="button"
-                onClick={() => setBroadcastScope('today')}
-                className={`px-2.5 py-1 rounded-lg text-xs font-black transition ${
-                  broadcastScope === 'today' ? 'bg-[#D99B26] text-white' : 'text-[#9A6700] hover:bg-[#FEF3C7]'
-                }`}
-              >
-                {selectedDate.slice(5)} 當日 ({sheetTodayBroadcasts.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setBroadcastScope('recent')}
-                className={`px-2.5 py-1 rounded-lg text-xs font-black transition ${
-                  broadcastScope === 'recent' ? 'bg-[#D99B26] text-white' : 'text-[#9A6700] hover:bg-[#FEF3C7]'
-                }`}
-              >
-                最新 20 則 ({Math.min(20, sheetBroadcasts.length)})
-              </button>
-            </div>
             <button
               type="button"
-              disabled={broadcastLoading}
+              disabled={broadcastSyncing}
               onClick={() => loadSchoolBroadcasts(true)}
-              title="立即重新抓取學校無聲廣播試算表"
-              className="px-2.5 py-1.5 rounded-xl bg-white border border-[#E0A83B] text-[#9A6700] hover:bg-[#FEF3C7] font-black text-xs flex items-center gap-1 transition"
+              className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-[#EDF1F4] border border-[#99A8B5] text-[#3F5364] font-black text-xs flex items-center gap-1 transition"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${broadcastLoading ? 'animate-spin' : ''}`} />
-              {broadcastLoading ? '同步中...' : '同步'}
+              <RefreshCw className={`w-3.5 h-3.5 ${broadcastSyncing ? 'animate-spin' : ''}`} />
+              {broadcastSyncing ? '同步中...' : '同步'}
             </button>
             <a
               href={BROADCAST_SHEET_VIEW_URL}
               target="_blank"
               rel="noopener noreferrer"
-              title="開啟學校無聲廣播試算表"
-              className="px-2.5 py-1.5 rounded-xl bg-white border border-[#E0A83B] text-[#9A6700] hover:bg-[#FEF3C7] font-bold text-xs transition"
+              className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-[#EDF1F4] border border-[#DBD2C9] text-[#5B656E] font-bold text-xs flex items-center gap-1 transition"
             >
-              📄 試算表
+              <ExternalLink className="w-3.5 h-3.5" /> 試算表
             </a>
-            {!isScreenLocked && (
-              <>
-                {broadcasts.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleClearBroadcasts}
-                    className="px-2.5 py-1.5 rounded-xl bg-white border border-[#E0A83B] text-[#9A6700] hover:bg-[#FEF3C7] font-bold text-xs transition"
-                  >
-                    清空自訂
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => { setBroadcastDraft(''); setShowBroadcastModal(true); }}
-                  className="px-3 py-1.5 rounded-xl bg-[#D99B26] hover:bg-[#B8801A] text-white font-black text-xs flex items-center gap-1 shadow-sm transition"
-                >
-                  <Plus className="w-3.5 h-3.5" /> 班級補充
-                </button>
-              </>
-            )}
           </div>
         </div>
 
         {broadcastError && (
-          <div className="bg-rose-50 border border-rose-200 rounded-xl px-3 py-2 text-xs font-bold text-rose-700 flex flex-wrap items-center justify-between gap-2">
+          <div className="bg-rose-50 border border-rose-200 rounded-xl px-3 py-2 text-xs font-bold text-rose-700 flex items-center justify-between gap-2">
             <span>⚠️ 試算表抓取失敗：{broadcastError}（請確認該試算表已設為「知道連結的任何人均可檢視」）</span>
-            <button type="button" onClick={() => loadSchoolBroadcasts(true)} className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-black text-[11px]">重試</button>
+            <button
+              type="button"
+              onClick={() => loadSchoolBroadcasts(true)}
+              className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-black text-[11px] shrink-0"
+            >
+              重試
+            </button>
           </div>
         )}
 
+        {/* 專屬「📅 代調課通知」置頂區塊（含第 1~8 節快速燈號條） */}
         {(() => {
-          const renderBroadcastItem = (bc, showCatBadge = false) => {
-            // 針對上方「代調課課表」解析出的結構化項目，呈現清楚的節次、科目與老師卡片
-            if (bc.source === 'schedule') {
-              const isTodaySched = bc.dateStr === selectedDate;
-              return (
-                <div
-                  key={bc.id}
-                  className={`rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 border-2 ${
-                    isTodaySched
-                      ? 'bg-white border-[#976666] shadow-sm'
-                      : 'bg-white/90 border-[#D8BEBE]'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {isTodaySched && (
-                      <span className="px-1.5 py-0.5 rounded bg-[#D9534F] text-white text-[10px] font-black leading-none">
-                        今日
-                      </span>
-                    )}
-                    <span className="px-2 py-0.5 rounded-md bg-[#F5ECEC] text-[#7A4444] text-xs font-black">
-                      {bc.rawDate}{bc.weekday ? ` ${bc.weekday}` : ''}
-                    </span>
-                    <span className="px-2 py-0.5 rounded-md bg-[#976666] text-white text-xs font-black">
-                      第 {bc.period} 節
-                    </span>
-                    <span className="text-sm font-black text-[#3F454A]">
-                      {bc.subject || '課務異動'}
-                    </span>
-                  </div>
-                  {bc.teacher && (
-                    <span className="px-2 py-0.5 rounded-lg bg-[#EDF1F4] text-[#2B4C7E] border border-[#C5D3E0] text-xs font-black">
-                      👩‍🏫 {bc.teacher}
+          const highlightDate = todayScheduleChanges.length > 0
+            ? selectedDate
+            : (sheetScheduleChanges[0]?.date || null);
+          const highlightChanges = highlightDate
+            ? sheetScheduleChanges.filter(ch => ch.date === highlightDate)
+            : [];
+          const isHighlightToday = highlightDate === selectedDate;
+          const highlightLabel = highlightChanges[0]
+            ? `${isHighlightToday ? '今日' : '近期'} ${highlightChanges[0].rawDate} ${highlightChanges[0].weekday}`
+            : '';
+
+          return (
+            <div className={`rounded-2xl p-3 border-2 space-y-2 ${
+              highlightChanges.length > 0
+                ? 'bg-[#FFF5EC] border-[#D9534F]'
+                : 'bg-[#F4EFE8] border-[#C7B9A9]'
+            }`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className={`text-xs sm:text-sm font-black flex items-center gap-1.5 ${
+                  highlightChanges.length > 0 ? 'text-[#B83B37]' : 'text-[#6B5C4D]'
+                }`}>
+                  📅 {classTitle} 代調課通知
+                  {highlightChanges.length > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-[#D9534F] text-white text-[10px]">
+                      {highlightLabel}・{highlightChanges.length} 節異動
                     </span>
                   )}
-                </div>
-              );
-            }
-
-            const searchStr = bc.searchText || bc.text || '';
-            const matched = parseBroadcastMatches(searchStr, classTitle, students);
-            const mentionsClass = currentClassCode && new RegExp(`(?<!\\d)${currentClassCode}(?!\\d)`).test(normalizeFullWidth(searchStr));
-            const isManual = bc.source === 'manual';
-            const catCfg = BROADCAST_CATEGORIES[bc.category] || BROADCAST_CATEGORIES.other;
-
-            return (
-              <div
-                key={bc.id}
-                className={`rounded-xl px-2.5 py-2 flex items-start justify-between gap-2 border ${
-                  matched.length > 0
-                    ? 'bg-[#FFF5D1] border-[#E0A83B] shadow-sm'
-                    : mentionsClass
-                    ? 'bg-white border-[#C09D9B] ring-1 ring-[#C09D9B]/50'
-                    : 'bg-white/95 border-black/10'
-                }`}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1 mb-0.5">
-                    {showCatBadge && (
-                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-black leading-none ${catCfg.badge}`}>
-                        {catCfg.icon} {catCfg.label}
-                      </span>
-                    )}
-                    {bc.unit && (
-                      <span className="px-1.5 py-0.5 rounded text-[10px] font-black leading-none bg-slate-100 text-slate-700 border border-slate-200">
-                        {bc.unit}
-                      </span>
-                    )}
-                    {isManual && (
-                      <span className="px-1.5 py-0.5 rounded text-[10px] font-black leading-none bg-[#976666] text-white">
-                        👩‍🏫 導師補充
-                      </span>
-                    )}
-                    {bc.createdAt && (
-                      <span className="text-[10px] font-bold text-slate-400">🕒 {bc.createdAt}</span>
-                    )}
-                    {matched.length > 0 ? (
-                      <span className="px-1.5 py-0.5 rounded-full bg-[#D99B26] text-white text-[10px] font-black leading-none">
-                        💡 本班亮燈：{matched.map(n => {
-                          const s = studentMap[String(n)];
-                          return s ? `${s.number}號 ${s.name}` : `${n}號`;
-                        }).join('、')}
-                      </span>
-                    ) : mentionsClass ? (
-                      <span className="px-1.5 py-0.5 rounded-full bg-[#976666] text-white text-[10px] font-black leading-none">
-                        📌 本班相關
-                      </span>
-                    ) : null}
-                  </div>
-                  <p className="text-xs sm:text-sm font-black text-[#3F454A] whitespace-pre-wrap leading-snug">{bc.text}</p>
-                </div>
-                {isManual && !isScreenLocked && (
+                </span>
+                <div className="flex items-center gap-2">
+                  {sheetScheduleDates.length > 0 && (
+                    <span className="text-[11px] font-bold text-[#7A848D]">
+                      已同步課表：{sheetScheduleDates[0]} ～ {sheetScheduleDates[sheetScheduleDates.length - 1]}
+                    </span>
+                  )}
                   <button
                     type="button"
-                    onClick={() => handleDeleteBroadcast(bc.id)}
-                    title="移除此則補充廣播"
-                    className="p-1 text-slate-400 hover:text-rose-600 shrink-0"
+                    onClick={() => setShowScheduleDebug(v => !v)}
+                    className="px-2 py-0.5 rounded-lg bg-white/80 hover:bg-white border border-[#C7B9A9] text-[10px] font-bold text-[#6B5C4D]"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    🔍 {showScheduleDebug ? '隱藏診斷' : '診斷'}
                   </button>
-                )}
+                </div>
               </div>
-            );
-          };
 
-          if (broadcastLayoutMode === 'grid') {
-            return (
-              <div className="space-y-2">
-                {/* 1. 代調課專屬區塊（有內容時置頂醒目展開） */}
-                {categorizedBroadcasts.substitute.length > 0 && (
-                  <div className={`${BROADCAST_CATEGORIES.substitute.bg} border-2 ${BROADCAST_CATEGORIES.substitute.border} rounded-xl p-2.5 space-y-1.5`}>
-                    <div className="flex items-center justify-between">
-                      <span className={`text-xs font-black ${BROADCAST_CATEGORIES.substitute.text}`}>
-                        📅 代調課通知 ({categorizedBroadcasts.substitute.length})
-                      </span>
-                      <span className="text-[10px] font-bold text-[#976666]">請任課老師與學藝股長留意</span>
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-0.5">
-                      {categorizedBroadcasts.substitute.map(bc => renderBroadcastItem(bc, false))}
-                    </div>
-                  </div>
-                )}
-
-                {/* 2. 四大處室並排卡片（教務處 / 學務處 / 總務處 / 輔導室） */}
-                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2">
-                  {FOUR_OFFICE_KEYS.map(key => {
-                    const cfg = BROADCAST_CATEGORIES[key];
-                    const items = categorizedBroadcasts[key];
+              {highlightChanges.length > 0 && (
+                <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
+                  {Array.from({ length: 8 }, (_, idx) => {
+                    const p = idx + 1;
+                    const ch = highlightChanges.find(x => x.period === p);
                     return (
-                      <div key={key} className={`${cfg.bg} border-2 ${cfg.border} rounded-xl overflow-hidden flex flex-col`}>
-                        <div className={`${cfg.headerBg} text-white px-2.5 py-1.5 flex items-center justify-between`}>
-                          <span className="text-xs font-black">{cfg.icon} {cfg.label}</span>
-                          <span className="px-1.5 py-0.5 rounded-full bg-white/25 text-[10px] font-black leading-none">
-                            {items.length}
-                          </span>
-                        </div>
-                        <div className="p-2 space-y-1.5 flex-1 max-h-72 overflow-y-auto">
-                          {items.length === 0 ? (
-                            <div className="text-[11px] font-bold text-slate-400 text-center py-4">
-                              目前無通知
-                            </div>
-                          ) : (
-                            items.map(bc => renderBroadcastItem(bc, false))
-                          )}
-                        </div>
+                      <div
+                        key={p}
+                        className={`rounded-xl p-1.5 text-center border ${
+                          ch
+                            ? 'bg-[#D9534F] border-[#B83B37] text-white shadow-sm'
+                            : 'bg-white/75 border-[#E2D6C8] text-[#8D969E]'
+                        }`}
+                      >
+                        <div className="text-[10px] font-black">第 {p} 節</div>
+                        {ch ? (
+                          <>
+                            <div className="text-[11px] font-black leading-tight mt-0.5 truncate" title={ch.subject}>{ch.subject}</div>
+                            {ch.teacher && <div className="text-[10px] font-bold text-white/95 truncate">{ch.teacher}</div>}
+                          </>
+                        ) : (
+                          <div className="text-[10px] font-bold opacity-60 mt-0.5">—</div>
+                        )}
                       </div>
                     );
                   })}
                 </div>
+              )}
 
-                {/* 3. 其他／全校區塊（有內容時才顯示，平常不佔版面） */}
-                {categorizedBroadcasts.other.length > 0 && (
-                  <div className={`${BROADCAST_CATEGORIES.other.bg} border-2 ${BROADCAST_CATEGORIES.other.border} rounded-xl p-2.5 space-y-1.5`}>
-                    <div className="flex items-center justify-between">
-                      <span className={`text-xs font-black ${BROADCAST_CATEGORIES.other.text}`}>
-                        🏫 其他／全校通知 ({categorizedBroadcasts.other.length})
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto pr-0.5">
-                      {categorizedBroadcasts.other.map(bc => renderBroadcastItem(bc, false))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          }
-
-          // 模式 B：上方分頁標籤切換（省空間）
-          const tabList = [
-            { id: 'all', label: '全部', icon: '📋', count: allActiveBroadcasts.length },
-            { id: 'substitute', label: '代調課', icon: '📅', count: categorizedBroadcasts.substitute.length },
-            { id: 'academic', label: '教務處', icon: '📚', count: categorizedBroadcasts.academic.length },
-            { id: 'student', label: '學務處', icon: '🏃', count: categorizedBroadcasts.student.length },
-            { id: 'general', label: '總務處', icon: '🔧', count: categorizedBroadcasts.general.length },
-            { id: 'counseling', label: '輔導室', icon: '💬', count: categorizedBroadcasts.counseling.length },
-            ...(categorizedBroadcasts.other.length > 0
-              ? [{ id: 'other', label: '其他／全校', icon: '🏫', count: categorizedBroadcasts.other.length }]
-              : [])
-          ];
-          const activeList = broadcastActiveTab === 'all'
-            ? allActiveBroadcasts
-            : (categorizedBroadcasts[broadcastActiveTab] || []);
-
-          return (
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {tabList.map(t => {
-                  const isActive = broadcastActiveTab === t.id;
-                  const catStyle = BROADCAST_CATEGORIES[t.id];
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => setBroadcastActiveTab(t.id)}
-                      className={`px-3 py-1 rounded-xl text-xs font-black border transition flex items-center gap-1 ${
-                        isActive
-                          ? `${catStyle ? catStyle.headerBg : 'bg-[#D99B26]'} text-white border-transparent shadow-sm`
-                          : 'bg-white text-slate-600 border-[#E8D5A3] hover:bg-[#FEF3C7]'
-                      }`}
-                    >
-                      <span>{t.icon} {t.label}</span>
-                      <span className={`px-1.5 py-0.5 rounded-full text-[10px] leading-none ${
-                        isActive ? 'bg-white/25 text-white' : 'bg-slate-100 text-slate-500'
-                      }`}>
-                        {t.count}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {activeList.length === 0 ? (
-                <div className="bg-white/80 border border-[#F0D28A] rounded-xl px-3 py-3 text-xs font-bold text-[#9A7A3A] text-center">
-                  {broadcastLoading ? '⏳ 正在從試算表讀取最新廣播...' : '🌿 此分類目前尚無通知'}
+              {sheetScheduleChanges.length > 0 ? (
+                <div className="flex flex-wrap gap-2">
+                  {[...todayScheduleChanges, ...upcomingScheduleChanges].map(ch => {
+                    const isToday = ch.date === selectedDate;
+                    return (
+                      <div
+                        key={ch.id}
+                        className={`inline-flex flex-wrap items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-black ${
+                          isToday
+                            ? 'bg-white border-[#D9534F] text-[#8A2C29] shadow-sm'
+                            : 'bg-white/85 border-[#C7B9A9] text-[#5C4E42]'
+                        }`}
+                      >
+                        <span className={`px-1.5 py-0.5 rounded-md text-[10px] text-white ${isToday ? 'bg-[#D9534F]' : 'bg-[#A8947E]'}`}>
+                          {isToday ? '今日' : '預告'} {ch.rawDate} {ch.weekday}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded-md bg-[#EFECE6] text-[#3F454A]">第 {ch.period} 節</span>
+                        <span>{ch.subject}</span>
+                        {ch.teacher && <span className="text-[#5C7488]">👩‍🏫 {ch.teacher}</span>}
+                      </div>
+                    );
+                  })}
                 </div>
               ) : (
-                <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
-                  {activeList.map(bc => renderBroadcastItem(bc, broadcastActiveTab === 'all'))}
+                <div className="text-xs font-bold text-[#7A848D]">
+                  {sheetScheduleDates.length > 0
+                    ? '✨ 已同步課表區間，目前本班無代調課異動。'
+                    : '尚無偵測到本班代調課異動（可點右上角「🔍 診斷」確認試算表原始資料）。'}
+                </div>
+              )}
+
+              {showScheduleDebug && sheetDebugInfo && (
+                <div className="bg-white/95 border border-[#C7B9A9] rounded-xl p-2.5 text-[11px] font-mono text-slate-700 space-y-1 overflow-x-auto">
+                  <div className="font-sans font-bold text-[#5C7488]">
+                    來源：{sheetDebugInfo.source} ｜ 目標班號：{sheetDebugInfo.targetClassCode} ｜ 表內偵測班號：{sheetDebugInfo.detectedClasses.join(', ') || '無'} ｜ 表頭列：{sheetDebugInfo.headerRow}（{sheetDebugInfo.periodColsCount} 節）
+                  </div>
+                  {sheetDebugInfo.debugRows.map(r => (
+                    <div key={r.rowIdx} className="whitespace-nowrap">
+                      <span className="text-slate-400 mr-1">R{r.rowIdx}:</span>
+                      {r.cells.map((c, ci) => `[${ci}:${c || '·'}]`).join(' ')}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
           );
         })()}
+
+        {/* 四處室無聲廣播內容區：A 四宮格並排 或 B 分頁標籤 */}
+        {broadcastLayoutMode === 'grid' ? (
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2.5">
+              {BROADCAST_DEPARTMENTS.map(dept => {
+                const list = broadcastsByDept[dept.id] || [];
+                return (
+                  <div key={dept.id} className={`rounded-2xl border-2 p-2.5 flex flex-col gap-2 ${dept.bg} ${dept.border}`}>
+                    <div className="flex items-center justify-between">
+                      <span className={`text-xs font-black flex items-center gap-1 ${dept.title}`}>
+                        <span>{dept.icon}</span> {dept.label}
+                      </span>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${dept.badge}`}>
+                        {list.length} 則
+                      </span>
+                    </div>
+                    {list.length === 0 ? (
+                      <div className="text-[11px] font-bold text-[#8D969E] bg-white/60 rounded-xl p-2 text-center">
+                        目前無公告
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                        {list.map(item => (
+                          <div
+                            key={item.id}
+                            className={`rounded-xl p-2 bg-white/95 border text-xs space-y-1 ${
+                              item.isClassRelevant ? 'border-[#D99B26] ring-2 ring-[#F5C542]/50' : 'border-black/10'
+                            }`}
+                          >
+                            {(item.group || item.isClassRelevant) && (
+                              <div className="flex flex-wrap items-center gap-1">
+                                {item.group && (
+                                  <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-black ${dept.badge}`}>
+                                    【{item.group}】
+                                  </span>
+                                )}
+                                {item.isClassRelevant && (
+                                  <span className="px-1.5 py-0.5 rounded-md text-[10px] font-black bg-[#D99B26] text-white">
+                                    📌 本班相關
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            <p className="font-bold text-[#3F454A] whitespace-pre-wrap leading-relaxed">
+                              {item.content}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {broadcastsByDept.其他.length > 0 && (
+              <div className="rounded-2xl border-2 border-[#DBD2C9] bg-[#EFECE6]/70 p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-black text-[#5B656E]">🏫 其他／全校通知</span>
+                  <span className="px-2 py-0.5 rounded-full bg-[#7A848D] text-white text-[10px] font-black">
+                    {broadcastsByDept.其他.length} 則
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                  {broadcastsByDept.其他.map(item => (
+                    <div key={item.id} className="rounded-xl p-2 bg-white/95 border border-black/10 text-xs font-bold text-[#3F454A] whitespace-pre-wrap">
+                      {item.group && <span className="inline-block mr-1 px-1.5 py-0.5 rounded bg-[#7A848D] text-white text-[10px] font-black">【{item.group}】</span>}
+                      {item.content}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap gap-1.5">
+              {['全部', '教務處', '學務處', '總務處', '輔導室', ...(broadcastsByDept.其他.length > 0 ? ['其他'] : [])].map(tabName => {
+                const cnt = tabName === '全部' ? sheetBroadcasts.length : (broadcastsByDept[tabName]?.length || 0);
+                const active = broadcastActiveDeptTab === tabName;
+                return (
+                  <button
+                    key={tabName}
+                    type="button"
+                    onClick={() => setBroadcastActiveDeptTab(tabName)}
+                    className={`px-3 py-1 rounded-xl text-xs font-black border transition ${
+                      active ? 'bg-[#5C7488] text-white border-[#5C7488] shadow-sm' : 'bg-white text-[#5B656E] border-[#DBD2C9] hover:border-[#99A8B5]'
+                    }`}
+                  >
+                    {tabName} ({cnt})
+                  </button>
+                );
+              })}
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
+              {(broadcastActiveDeptTab === '全部' ? sheetBroadcasts : (broadcastsByDept[broadcastActiveDeptTab] || [])).map(item => {
+                const deptMeta = BROADCAST_DEPARTMENTS.find(d => d.id === item.department);
+                return (
+                  <div
+                    key={item.id}
+                    className={`rounded-xl p-2.5 bg-white border text-xs space-y-1 ${
+                      item.isClassRelevant ? 'border-[#D99B26] ring-2 ring-[#F5C542]/50' : 'border-[#DBD2C9]'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-black ${deptMeta ? deptMeta.badge : 'bg-[#7A848D] text-white'}`}>
+                        {item.department}
+                      </span>
+                      {item.group && (
+                        <span className="px-1.5 py-0.5 rounded-md text-[10px] font-black bg-[#EFECE6] text-[#4A5056]">
+                          【{item.group}】
+                        </span>
+                      )}
+                      {item.isClassRelevant && (
+                        <span className="px-1.5 py-0.5 rounded-md text-[10px] font-black bg-[#D99B26] text-white">
+                          📌 本班相關
+                        </span>
+                      )}
+                    </div>
+                    <p className="font-bold text-[#3F454A] whitespace-pre-wrap leading-relaxed">{item.content}</p>
+                  </div>
+                );
+              })}
+              {(broadcastActiveDeptTab === '全部' ? sheetBroadcasts : (broadcastsByDept[broadcastActiveDeptTab] || [])).length === 0 && (
+                <div className="col-span-full text-center py-4 text-xs font-bold text-[#8D969E]">此分類目前無公告</div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* 控制列 */}
+      {/* 控制列（大屏鎖定與老師模式皆提供 🍱 小當家 與 📤 一鍵送出速報表） */}
       {isScreenLocked ? (
         <div className="bg-[#EFECE6] rounded-2xl p-3 border-2 border-[#C09D9B] flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-xs sm:text-sm font-black text-[#6D4D4D]">
             <Lock className="w-4 h-4 text-[#976666] shrink-0" />
-            <span>大屏鎖定中：點自己座位第 1 次登記遲到、第 2 次登記到校時間（登記後僅老師可修改）；其他資料皆為唯讀展示。</span>
+            <span>大屏鎖定中：點自己座位第 1 次登記遲到、第 2 次登記到校時間；亮金燈可點「💡 廣播點名」看通知。</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {drawWinners.length > 0 && (
@@ -2525,8 +2324,7 @@ function AttendanceBoard({
               href={LUNCH_FORM_URL}
               target="_blank"
               rel="noopener noreferrer"
-              title="開啟午餐「小當家」填寫表單"
-              className="px-3.5 py-1.5 rounded-xl bg-[#D98A4E] hover:bg-[#C2763D] text-white font-black text-xs flex items-center gap-1 shadow-sm transition"
+              className="px-3.5 py-1.5 rounded-xl bg-[#A8947E] hover:bg-[#8E7B66] text-white font-black text-xs flex items-center gap-1 shadow-sm transition"
             >
               🍱 小當家
             </a>
@@ -2599,8 +2397,7 @@ function AttendanceBoard({
                 href={LUNCH_FORM_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                title="開啟午餐「小當家」填寫表單"
-                className="px-3 py-1.5 rounded-xl bg-[#D98A4E] hover:bg-[#C2763D] text-white font-black text-xs flex items-center gap-1 shadow-sm transition"
+                className="px-3 py-1.5 rounded-xl bg-[#A8947E] hover:bg-[#8E7B66] text-white font-black text-xs flex items-center gap-1 shadow-sm transition"
               >
                 🍱 小當家
               </a>
@@ -2753,9 +2550,7 @@ function AttendanceBoard({
                     <>
                       <span>{student.number}號 {student.name}</span>
                       <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-black leading-none ${
-                        arrivedTime
-                          ? 'bg-white text-[#4F6151]'
-                          : 'bg-amber-200 text-[#6B4226]'
+                        arrivedTime ? 'bg-white text-[#4F6151]' : 'bg-amber-200 text-[#6B4226]'
                       }`}>
                         {arrivedTime ? `${arrivedTime}到校` : '尚未到校'}
                       </span>
@@ -2922,7 +2717,7 @@ function AttendanceBoard({
                   {unsubList.length > 0 && (
                     <div className="flex flex-wrap gap-1">
                       {unsubList.map(stu => (
-                        <span key={stu.id} className="px-2 py-0.5 rounded-lg bg-[#F5ECEC] border border-[#C09D9B] text-[#6D4444] text-xs font-black">
+                        <span key={stu.id} className="px-2 py-0.5 rounded-lg bg-[#F5ECEC] border border-[#C09D9B] text-[#6D4444] text-xs font-black leading-none">
                           {stu.number}號 {stu.name}
                         </span>
                       ))}
@@ -2978,6 +2773,47 @@ function AttendanceBoard({
         </div>
       )}
 
+      {/* 💡 學生無聲廣播點名詳情彈窗（大屏鎖定時學生也可直接點看） */}
+      {broadcastDetailModal && (
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl p-6 w-full max-w-md shadow-2xl border-2 border-[#D99B26] space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-black text-slate-800 flex items-center gap-2">
+                💡 {broadcastDetailModal.student.number}號 {broadcastDetailModal.student.name} 廣播點名
+              </h3>
+              <button type="button" onClick={() => setBroadcastDetailModal(null)} className="p-1 text-slate-400 hover:text-slate-600">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+              {broadcastDetailModal.items.map(item => (
+                <div key={item.id} className="p-3 rounded-2xl bg-[#FFF9E6] border border-[#E5C16C] space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-black">
+                    <span className="px-2 py-0.5 rounded-md bg-[#D99B26] text-white">{item.department}</span>
+                    {item.group && <span className="px-2 py-0.5 rounded-md bg-white text-[#7A5610] border border-[#E5C16C]">【{item.group}】</span>}
+                    {item.matchReasons && item.matchReasons.length > 0 && (
+                      <span className="px-2 py-0.5 rounded-md bg-[#976666] text-white">
+                        比對：{item.matchReasons.join('、')}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-sm font-bold text-slate-800 whitespace-pre-wrap leading-relaxed">{item.content}</p>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setBroadcastDetailModal(null)}
+                className="px-5 py-2 rounded-xl bg-[#D99B26] hover:bg-[#B8801A] text-white font-black text-sm"
+              >
+                我知道了
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 大屏解鎖密碼彈窗 */}
       {showUnlockModal && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
@@ -3006,7 +2842,7 @@ function AttendanceBoard({
         </div>
       )}
 
-      {/* 學生自助遲到兩段式報到確認彈窗（第 1 次＝遲到；第 2 次＝到校時間） */}
+      {/* 學生自助遲到兩段式報到確認彈窗 */}
       {studentSelfLateTarget && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl p-6 w-full max-w-sm shadow-2xl space-y-4 text-center">
@@ -3030,20 +2866,14 @@ function AttendanceBoard({
               <p className="text-xs font-bold text-slate-400">（登記後僅老師登入可修改或取消）</p>
             </div>
             <div className="flex gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setStudentSelfLateTarget(null)}
-                className="flex-1 py-2.5 rounded-xl bg-slate-100 text-slate-600 font-bold text-sm"
-              >
+              <button type="button" onClick={() => setStudentSelfLateTarget(null)} className="flex-1 py-2.5 rounded-xl bg-slate-100 text-slate-600 font-bold text-sm">
                 按錯了，取消
               </button>
               <button
                 type="button"
                 onClick={handleConfirmStudentSelfLate}
                 className={`flex-1 py-2.5 rounded-xl text-white font-black text-sm shadow-md ${
-                  studentSelfLateTarget.step === 'arrived'
-                    ? 'bg-[#738A75] hover:bg-[#5F7561]'
-                    : 'bg-[#976666] hover:bg-[#7F5252]'
+                  studentSelfLateTarget.step === 'arrived' ? 'bg-[#738A75] hover:bg-[#5F7561]' : 'bg-[#976666] hover:bg-[#7F5252]'
                 }`}
               >
                 {studentSelfLateTarget.step === 'arrived' ? `登記 ${timeHM} 到校` : '確定登記遲到'}
@@ -3053,7 +2883,7 @@ function AttendanceBoard({
         </div>
       )}
 
-      {/* 請假假別選擇彈窗（公假 / 事假 / 病假） */}
+      {/* 請假假別選擇彈窗 */}
       {leaveTypeTarget && !isScreenLocked && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl p-6 w-full max-w-sm shadow-2xl space-y-4">
@@ -3081,11 +2911,7 @@ function AttendanceBoard({
               ))}
             </div>
             <div className="flex justify-end pt-1">
-              <button
-                type="button"
-                onClick={() => setLeaveTypeTarget(null)}
-                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-600 font-bold text-xs"
-              >
+              <button type="button" onClick={() => setLeaveTypeTarget(null)} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-600 font-bold text-xs">
                 取消
               </button>
             </div>
@@ -3093,7 +2919,7 @@ function AttendanceBoard({
         </div>
       )}
 
-      {/* 遲到學生二次點擊確認彈窗：登記到校時間 / 改為公假、事假、病假 / 改為曠課 / 恢復準時 */}
+      {/* 遲到學生二次點擊後續處理彈窗 */}
       {lateFollowUpTarget && !isScreenLocked && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl p-6 w-full max-w-sm shadow-2xl space-y-4">
@@ -3152,18 +2978,10 @@ function AttendanceBoard({
             </div>
 
             <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => handleLateFollowUpAction('ontime')}
-                className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs"
-              >
+              <button type="button" onClick={() => handleLateFollowUpAction('ontime')} className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs">
                 ✨ 按錯了，恢復準時
               </button>
-              <button
-                type="button"
-                onClick={() => setLateFollowUpTarget(null)}
-                className="px-4 py-1.5 rounded-xl bg-slate-800 text-white font-bold text-xs"
-              >
+              <button type="button" onClick={() => setLateFollowUpTarget(null)} className="px-4 py-1.5 rounded-xl bg-slate-800 text-white font-bold text-xs">
                 關閉
               </button>
             </div>
@@ -3171,7 +2989,7 @@ function AttendanceBoard({
         </div>
       )}
 
-      {/* 上課時直接點擊盾牌使用／註記彈窗 */}
+      {/* 榮譽盾牌使用／復原彈窗 */}
       {shieldTargetStudent && !isScreenLocked && (() => {
         const stu = shieldTargetStudent;
         const key = String(stu.number);
@@ -3181,12 +2999,8 @@ function AttendanceBoard({
           <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
             <div className="bg-white rounded-3xl p-6 w-full max-w-sm shadow-2xl space-y-4">
               <div className="flex items-center justify-between">
-                <h3 className="text-lg font-black text-slate-800">
-                  🛡️ {stu.number}號 {stu.name} 榮譽盾牌
-                </h3>
-                <button type="button" onClick={() => setShieldTargetStudent(null)} className="p-1 text-slate-400 hover:text-slate-600">
-                  <X className="w-5 h-5" />
-                </button>
+                <h3 className="text-lg font-black text-slate-800">🛡️ {stu.number}號 {stu.name} 榮譽盾牌</h3>
+                <button type="button" onClick={() => setShieldTargetStudent(null)} className="p-1 text-slate-400 hover:text-slate-600"><X className="w-5 h-5" /></button>
               </div>
               <div className="bg-[#ECEFF1] rounded-2xl p-3.5 border border-[#99A8B5] flex items-center justify-around text-center">
                 <div>
@@ -3205,9 +3019,7 @@ function AttendanceBoard({
                   disabled={st.shields <= 0}
                   onClick={() => handleDirectUseShield(stu)}
                   className={`w-full py-3 rounded-xl font-black text-sm flex items-center justify-center gap-1.5 shadow-sm transition ${
-                    st.shields > 0
-                      ? 'bg-[#5C7488] hover:bg-[#4A6072] text-white'
-                      : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                    st.shields > 0 ? 'bg-[#5C7488] hover:bg-[#4A6072] text-white' : 'bg-slate-100 text-slate-400 cursor-not-allowed'
                   }`}
                 >
                   🛡️ 登記使用掉 1 張盾牌（折抵任務）
@@ -3227,7 +3039,7 @@ function AttendanceBoard({
         );
       })()}
 
-      {/* 老師編輯分天「請幫老師轉達」備忘錄彈窗 */}
+      {/* 編輯「請幫老師轉達」備忘錄彈窗 */}
       {showEditMemoModal && !isScreenLocked && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <form onSubmit={handleSaveTeacherMemo} className="bg-white rounded-3xl p-6 w-full max-w-lg shadow-2xl space-y-4">
@@ -3255,15 +3067,11 @@ function AttendanceBoard({
               autoFocus
               value={memoDraft}
               onChange={e => setMemoDraft(e.target.value)}
-              placeholder={"例如：\n1. 早自習先寫數學習作第 12~14 頁，08:00 班長收齊。\n2. 英文考卷訂正完交給英文小老師。\n3. 老師開會完第一節下課會進教室！"}
+              placeholder={"例如：\n1. 早自習先寫數學習作第 12~14 頁，08:00 班長收齊。\n2. 英文考卷訂正完交給英文小老師。"}
               className="w-full border-2 border-slate-200 rounded-2xl p-3.5 text-sm font-bold outline-none focus:border-[#7A848D] leading-relaxed"
             />
             <div className="flex justify-between items-center pt-1">
-              <button
-                type="button"
-                onClick={() => setMemoDraft('')}
-                className="px-3.5 py-2 rounded-xl bg-rose-50 text-rose-700 font-bold text-xs hover:bg-rose-100"
-              >
+              <button type="button" onClick={() => setMemoDraft('')} className="px-3.5 py-2 rounded-xl bg-rose-50 text-rose-700 font-bold text-xs hover:bg-rose-100">
                 清空內容
               </button>
               <div className="flex gap-2">
@@ -3554,88 +3362,6 @@ function AttendanceBoard({
           </div>
         </div>
       )}
-
-      {/* 💡 學生點擊「廣播點名」徽章查看詳情彈窗（大屏鎖定時也能直接點開） */}
-      {viewingBroadcastStudent && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#FFFBEB] border-2 border-[#E0A83B] rounded-3xl p-6 w-full max-w-md shadow-2xl space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-black text-[#9A6700] flex items-center gap-1.5">
-                💡 廣播點名：{viewingBroadcastStudent.student.number}號 {viewingBroadcastStudent.student.name}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setViewingBroadcastStudent(null)}
-                className="p-1 text-slate-400 hover:text-slate-600"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
-              {viewingBroadcastStudent.items.map(item => (
-                <div key={item.id} className="bg-white rounded-2xl p-3.5 border border-[#F0D28A] shadow-sm space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
-                      item.source === 'manual' ? 'bg-[#976666] text-white' : 'bg-[#D99B26] text-white'
-                    }`}>
-                      {item.source === 'manual' ? '👩‍🏫 導師補充' : item.unit ? `🏫 ${item.unit}` : '🏫 學校無聲廣播'}
-                    </span>
-                    {item.createdAt && (
-                      <span className="text-[11px] font-bold text-slate-400">🕒 {item.createdAt}</span>
-                    )}
-                  </div>
-                  <p className="text-base font-black text-slate-800 whitespace-pre-wrap leading-relaxed">
-                    {item.text}
-                  </p>
-                </div>
-              ))}
-            </div>
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => setViewingBroadcastStudent(null)}
-                className="px-5 py-2 rounded-xl bg-[#D99B26] hover:bg-[#B8801A] text-white font-black text-sm shadow-sm"
-              >
-                我知道了
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 📣 老師發布無聲廣播彈窗 */}
-      {showBroadcastModal && !isScreenLocked && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <form onSubmit={handleAddBroadcast} className="bg-white rounded-3xl p-6 w-full max-w-lg shadow-2xl space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-black text-slate-800 flex items-center gap-2">
-                💡 發布校園無聲廣播
-              </h3>
-              <button type="button" onClick={() => setShowBroadcastModal(false)} className="p-1 text-slate-400 hover:text-slate-600">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <p className="text-xs font-bold text-slate-500">
-              輸入包含本班代號＋座號（例如 <span className="text-[#9A6700] font-black">80305、803-05、803班5號、803 1、5、12號</span>）或同學姓名的訊息，系統將自動為對應座位亮起暖金光暈！
-            </p>
-            <textarea
-              rows="4"
-              autoFocus
-              required
-              value={broadcastDraft}
-              onChange={e => setBroadcastDraft(e.target.value)}
-              placeholder="例如：請 80305、803班12號、林小晴 下課至學務處領取獎狀。"
-              className="w-full border-2 border-slate-200 rounded-2xl p-3.5 text-sm font-bold outline-none focus:border-[#E0A83B] leading-relaxed"
-            />
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setShowBroadcastModal(false)} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-600 font-bold text-sm">取消</button>
-              <button type="submit" className="px-5 py-2 rounded-xl bg-[#D99B26] hover:bg-[#B8801A] text-white font-black text-sm shadow-sm">
-                發布並亮燈提醒
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
     </div>
   );
 }
@@ -3664,7 +3390,7 @@ function AttendanceAdminReport({
   const weekdaysMonToFri = useMemo(() => weekDates.slice(0, 5), [weekDates]);
   const thisMonthPrefix = todayStr.slice(0, 7);
 
-  // 修復：只依賴選定日期與實際文字字串，避免空物件重繪導致打字被清空
+  // 只依賴選定日期與文字字串，避免空物件重繪時打字被清空
   const currentMemoDateText =
     dailyMemos[memoDate]?.text ||
     (memoDate === todayStr ? attendanceData?.teacherMemo?.text || '' : '');
@@ -3766,18 +3492,10 @@ function AttendanceAdminReport({
     const hm = `${String(nowTime.getHours()).padStart(2, '0')}:${String(nowTime.getMinutes()).padStart(2, '0')}`;
     const updatedAt = clean ? `${nowTime.toLocaleDateString('zh-TW')} ${hm}` : '';
     const nextDailyMemos = { ...dailyMemos };
-    if (clean) {
-      nextDailyMemos[memoDate] = { text: clean, updatedAt };
-    } else {
-      delete nextDailyMemos[memoDate];
-    }
-    const nextPayload = {
-      ...attendanceData,
-      dailyMemos: nextDailyMemos
-    };
-    if (memoDate === todayStr) {
-      nextPayload.teacherMemo = { text: clean, updatedAt };
-    }
+    if (clean) nextDailyMemos[memoDate] = { text: clean, updatedAt };
+    else delete nextDailyMemos[memoDate];
+    const nextPayload = { ...attendanceData, dailyMemos: nextDailyMemos };
+    if (memoDate === todayStr) nextPayload.teacherMemo = { text: clean, updatedAt };
     onUpdateAttendance(nextPayload);
     showToast(clean ? `📢 已儲存【${memoDate}】轉達備忘錄並同步教室大屏！` : `🗑️ 已清空【${memoDate}】轉達備忘錄`);
   };
@@ -4358,7 +4076,7 @@ export default function App() {
   const [showChangeCredsModal, setShowChangeCredsModal] = useState(false);
   const [newPasswordInput, setNewPasswordInput] = useState('');
 
-  // 各班獨立輔導紀錄二級密碼（修改單一班級不影響其他班）
+  // 各班獨立輔導紀錄二級密碼（互不影響）
   const [globalCounselingPassword, setGlobalCounselingPassword] = useState('');
   const [classCounselingPasswords, setClassCounselingPasswords] = useState({});
   const [isCounselingUnlocked, setIsCounselingUnlocked] = useState(false);
@@ -4432,10 +4150,8 @@ export default function App() {
   const openPrompt = (title, defaultVal, onConfirm, placeholder = '') =>
     setPromptModal({ isOpen: true, title, value: defaultVal || '', placeholder, onConfirm });
 
-  // 目前班級實際生效的輔導紀錄二級密碼
   const currentCounselingPassword = classCounselingPasswords[currentClass] || globalCounselingPassword || '';
 
-  // 同步目前班級至瀏覽器本機記憶與網址參數 (?class=...)
   useEffect(() => {
     if (!currentClass) return;
     try {
@@ -4630,7 +4346,6 @@ export default function App() {
 
   useEffect(() => {
     setCustomPrintTitle(`臺北市立中山國中 ${currentClass}`);
-    // 切換班級時自動重新上鎖輔導紀錄，確保各班隱私獨立
     setIsCounselingUnlocked(false);
     setCounselUnlockInput('');
     setCounselUnlockError('');
@@ -4870,7 +4585,6 @@ export default function App() {
     }
   };
 
-  // 各班獨立儲存輔導紀錄二級密碼（僅寫入該班級文件與 meta.classCounselingPasswords[班級]）
   const handleSaveNewCounselPwd = (e) => {
     e.preventDefault();
     const pwd = newCounselPwdInput.trim();
@@ -5367,7 +5081,6 @@ export default function App() {
   return (
     <div className="morandi-theme min-h-screen w-full bg-[#F4F1EC] text-[#3F454A] pb-16">
       <style>{`
-        /* 強制滿版顯示（覆蓋 Vite / Vercel 預設 #root 寬度與置中限制） */
         html, body, #root {
           width: 100% !important;
           max-width: none !important;
@@ -5377,7 +5090,6 @@ export default function App() {
           display: block !important;
         }
 
-        /* 莫蘭迪柔霧色票全站主題 */
         .morandi-theme .bg-white { background-color: #FAF9F6; }
         .morandi-theme .bg-slate-50 { background-color: #F2EFEA; }
         .morandi-theme .bg-slate-100 { background-color: #E7E3DC; }
@@ -5387,7 +5099,6 @@ export default function App() {
         .morandi-theme .border-slate-200\\/80 { border-color: #DBD2C9; }
         .morandi-theme .border-slate-300 { border-color: #BEBEBE; }
 
-        /* 主色系 */
         .morandi-theme .bg-indigo-600 { background-color: #7A848D; }
         .morandi-theme .hover\\:bg-indigo-700:hover { background-color: #67717A; }
         .morandi-theme .bg-indigo-50,
@@ -5405,7 +5116,6 @@ export default function App() {
         .morandi-theme .border-indigo-600 { border-color: #7A848D; }
         .morandi-theme .border-l-indigo-500 { border-left-color: #7A848D; }
 
-        /* 霧藍 / 男生色系 */
         .morandi-theme .bg-sky-50,
         .morandi-theme .bg-sky-50\\/50 { background-color: #EDF0F2; }
         .morandi-theme .bg-sky-100 { background-color: #DFE4E8; }
@@ -5416,7 +5126,6 @@ export default function App() {
         .morandi-theme .border-sky-300,
         .morandi-theme .border-sky-400 { border-color: #999EA2; }
 
-        /* 乾燥玫瑰粉 / 女生色系 */
         .morandi-theme .bg-pink-50,
         .morandi-theme .bg-pink-50\\/50 { background-color: #F6EFEF; }
         .morandi-theme .bg-pink-100 { background-color: #ECDFDE; }
@@ -5426,7 +5135,6 @@ export default function App() {
         .morandi-theme .border-pink-300,
         .morandi-theme .border-pink-400 { border-color: #C09D9B; }
 
-        /* 莫蘭迪磚紅 / 遲到與警示色系 */
         .morandi-theme .bg-rose-50,
         .morandi-theme .bg-rose-50\\/50,
         .morandi-theme .bg-rose-50\\/70 { background-color: #F5ECEC; }
@@ -5452,7 +5160,6 @@ export default function App() {
         .morandi-theme .border-orange-200,
         .morandi-theme .border-orange-300 { border-color: #C09D9B; }
 
-        /* 莫蘭迪鼠尾草綠 / 成功與掃地色系 */
         .morandi-theme .bg-emerald-50,
         .morandi-theme .bg-emerald-50\\/60,
         .morandi-theme .bg-emerald-50\\/70,
@@ -5474,7 +5181,6 @@ export default function App() {
         .morandi-theme .border-emerald-500,
         .morandi-theme .border-teal-500 { border-color: #A9B7AA; }
 
-        /* 莫蘭迪燕麥米 / 聯絡簿與提醒色系 */
         .morandi-theme .bg-amber-50,
         .morandi-theme .bg-amber-50\\/30 { background-color: #F4EFE8; }
         .morandi-theme .bg-amber-100 { background-color: #E7DFD5; }
@@ -5487,7 +5193,6 @@ export default function App() {
         .morandi-theme .border-amber-300,
         .morandi-theme .border-amber-400 { border-color: #C7B9A9; }
 
-        /* 莫蘭迪薰衣草灰 / 請假與排斥色系 */
         .morandi-theme .bg-violet-50,
         .morandi-theme .bg-purple-50 { background-color: #EFEFF2; }
         .morandi-theme .bg-purple-600 { background-color: #93939B; }
