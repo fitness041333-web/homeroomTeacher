@@ -7,7 +7,7 @@ import {
   X, AlertTriangle, Download, Save, Lock, Unlock, RefreshCw,
   Upload, ArrowUpDown, Sparkles, Shield, Calendar,
   RotateCcw, UserPlus, KeyRound, Database, Pin, BarChart3, Settings, CheckSquare,
-  Bell, MessageSquare, Copy, ExternalLink
+  Bell, MessageSquare, Copy, ExternalLink, ChevronDown, ArrowDown
 } from 'lucide-react';
 
 // ============================================================================
@@ -872,6 +872,21 @@ function AttendanceBoard({
   const [broadcastActiveDeptTab, setBroadcastActiveDeptTab] = useState('全部');
   const [broadcastDetailModal, setBroadcastDetailModal] = useState(null);
 
+  // 畫面版面整理模式：'compact'(點名優先・精簡廣播條) | 'broadcast'(純無聲廣播大屏) | 'all'(同頁全覽)
+  const [boardView, setBoardView] = useState('compact');
+  const seatingSectionRef = useRef(null);
+
+  const scrollToSeating = () => {
+    if (boardView === 'broadcast') {
+      setBoardView('compact');
+      setTimeout(() => {
+        seatingSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    } else {
+      seatingSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
   // 幸運抽籤狀態與動畫計時器
   const [showDrawModal, setShowDrawModal] = useState(false);
   const [drawCount, setDrawCount] = useState(1);
@@ -1051,6 +1066,14 @@ function AttendanceBoard({
   const upcomingScheduleChanges = useMemo(
     () => sheetScheduleChanges.filter(ch => ch.date !== selectedDate),
     [sheetScheduleChanges, selectedDate]
+  );
+  const litBroadcastStudentList = useMemo(
+    () => Object.keys(studentBroadcastMap).map(k => studentMap[k]).filter(Boolean),
+    [studentBroadcastMap, studentMap]
+  );
+  const classRelevantBroadcastCount = useMemo(
+    () => sheetBroadcasts.filter(b => b.isClassRelevant).length,
+    [sheetBroadcasts]
   );
 
   const weekDates = useMemo(() => getWeekDates(selectedDate), [selectedDate]);
@@ -1993,6 +2016,59 @@ function AttendanceBoard({
         </div>
       </div>
 
+      {/* 畫面視角快速切換列 ＋ 直達座位點名 */}
+      <div className="bg-[#FAF8F5] border border-[#DBD2C9] rounded-2xl px-3 py-2 shadow-sm flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-xs font-black text-[#7A848D] mr-1 hidden sm:inline">看板檢視：</span>
+          <button
+            type="button"
+            onClick={() => setBoardView('compact')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-black transition ${
+              boardView === 'compact'
+                ? 'bg-[#5C7488] text-white shadow-sm'
+                : 'bg-[#EFECE6] text-[#5B656E] hover:bg-[#E4DFD6]'
+            }`}
+          >
+            🪑 點名優先（精簡廣播）
+          </button>
+          <button
+            type="button"
+            onClick={() => setBoardView('broadcast')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-black transition flex items-center gap-1 ${
+              boardView === 'broadcast'
+                ? 'bg-[#D99B26] text-white shadow-sm'
+                : 'bg-[#FFF5DC] text-[#8A6110] border border-[#E5C16C] hover:bg-[#FDEBC1]'
+            }`}
+          >
+            💡 完整廣播大屏
+            <span className={`px-1.5 py-0.5 rounded-full text-[10px] leading-none ${
+              boardView === 'broadcast' ? 'bg-white/25 text-white' : 'bg-[#D99B26] text-white'
+            }`}>
+              {sheetBroadcasts.length}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setBoardView('all')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-black transition ${
+              boardView === 'all'
+                ? 'bg-[#7A848D] text-white shadow-sm'
+                : 'bg-[#EFECE6] text-[#5B656E] hover:bg-[#E4DFD6]'
+            }`}
+          >
+            📋 同頁全覽
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={scrollToSeating}
+          className="px-3.5 py-1.5 rounded-xl bg-[#738A75] hover:bg-[#5F7561] text-white font-black text-xs flex items-center gap-1 shadow-sm transition"
+        >
+          <ArrowDown className="w-3.5 h-3.5" /> 直達座位點名
+        </button>
+      </div>
+
       {/* 「📢 請幫老師轉達」直接展開顯示區塊 */}
       {(currentMemoObj.text || !isScreenLocked) && (
         <div className="bg-[#FAF8F5] border-2 border-[#C09D9B] rounded-2xl p-3.5 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
@@ -2029,7 +2105,66 @@ function AttendanceBoard({
         </div>
       )}
 
-      {/* 💡 校園無聲廣播 ＆ 代調課看板（支援 A 四宮格 / B 分頁即時切換） */}
+      {/* 💡 校園無聲廣播 ＆ 代調課看板（精簡摘要條 vs 完整展開） */}
+      {boardView === 'compact' ? (
+        <div className="bg-[#FAF8F5] border-2 border-[#99A8B5] rounded-2xl px-3.5 py-2.5 shadow-sm flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+            <span className="text-xs sm:text-sm font-black text-[#3F5364] shrink-0">
+              💡 無聲廣播 ＆ 代調課
+            </span>
+
+            {todayScheduleChanges.length > 0 ? (
+              todayScheduleChanges.map(ch => (
+                <span
+                  key={ch.id}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-[#D9534F] text-white text-xs font-black shadow-sm"
+                >
+                  <span>📅 今日第 {ch.period} 節 {ch.subject}</span>
+                  {ch.teacher && <span className="opacity-90">({ch.teacher})</span>}
+                </span>
+              ))
+            ) : upcomingScheduleChanges.length > 0 ? (
+              <span className="px-2.5 py-1 rounded-xl bg-[#F4EFE8] border border-[#C7B9A9] text-[#6B5C4D] text-xs font-black">
+                📅 近期預告：{upcomingScheduleChanges[0].rawDate} 第 {upcomingScheduleChanges[0].period} 節 {upcomingScheduleChanges[0].subject}
+              </span>
+            ) : (
+              <span className="px-2 py-0.5 rounded-lg bg-[#EEF2EE] text-[#4F6151] text-[11px] font-black">
+                📅 今日無調課
+              </span>
+            )}
+
+            <span className="px-2 py-0.5 rounded-lg bg-[#EDF1F4] text-[#5C7488] text-[11px] font-black">
+              公告 {sheetBroadcasts.length} 則
+              {classRelevantBroadcastCount > 0 ? `（📌 本班相關 ${classRelevantBroadcastCount} 則）` : ''}
+            </span>
+
+            {litBroadcastStudentList.length > 0 && (
+              <span className="px-2.5 py-0.5 rounded-lg bg-[#FFF5DC] border border-[#D99B26] text-[#8A6110] text-xs font-black">
+                ✨ 亮燈點名：{litBroadcastStudentList.map(s => `${s.number}號${s.name}`).join('、')}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={broadcastSyncing}
+              onClick={() => loadSchoolBroadcasts(true)}
+              title="重新同步試算表"
+              className="p-1.5 rounded-xl bg-white hover:bg-[#EDF1F4] border border-[#DBD2C9] text-[#5C7488] transition"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${broadcastSyncing ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setBoardView('broadcast')}
+              className="px-3 py-1.5 rounded-xl bg-[#5C7488] hover:bg-[#4A6072] text-white font-black text-xs flex items-center gap-1 shadow-sm transition"
+            >
+              展開完整廣播 <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      ) : (
       <div className="bg-[#FAF8F5] border-2 border-[#99A8B5] rounded-2xl p-3.5 shadow-sm space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -2044,6 +2179,13 @@ function AttendanceBoard({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={scrollToSeating}
+              className="px-2.5 py-1.5 rounded-xl bg-[#738A75] hover:bg-[#5F7561] text-white font-black text-xs flex items-center gap-1 shadow-sm transition"
+            >
+              <ArrowDown className="w-3.5 h-3.5" /> {boardView === 'broadcast' ? '切回座位點名' : '跳至座位'}
+            </button>
             <div className="inline-flex bg-[#EFECE6] p-0.5 rounded-xl border border-[#DBD2C9]">
               <button
                 type="button"
@@ -2350,7 +2492,11 @@ function AttendanceBoard({
           </div>
         )}
       </div>
+      )}
 
+      {/* 座位點名與早自習管理主區域（廣播大屏模式下暫時收合，讓公告版面最乾淨） */}
+      {boardView !== 'broadcast' && (
+        <>
       {/* 控制列（大屏鎖定與老師模式皆提供 🍱 小當家 與 📤 一鍵送出速報表） */}
       {isScreenLocked ? (
         <div className="bg-[#EFECE6] rounded-2xl p-3 border-2 border-[#C09D9B] flex flex-wrap items-center justify-between gap-3">
@@ -2777,39 +2923,41 @@ function AttendanceBoard({
         </div>
       )}
 
-      {!isTeacherView && (
-        <div className="text-center py-1.5 bg-[#CCD2CC] text-[#4A544B] font-black rounded-2xl tracking-widest text-xs sm:text-sm">
-          🧑‍🏫 講台 / 黑板方向
-        </div>
-      )}
+      <div ref={seatingSectionRef} className="scroll-mt-20 space-y-2.5">
+        {!isTeacherView && (
+          <div className="text-center py-1.5 bg-[#CCD2CC] text-[#4A544B] font-black rounded-2xl tracking-widest text-xs sm:text-sm">
+            🧑‍🏫 講台 / 黑板方向
+          </div>
+        )}
 
-      <div className="overflow-x-auto pb-1">
-        <div className="grid gap-2 min-w-[600px]" style={{ gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))` }}>
-          {displaySeats.map(slot => {
-            if (slot.isBlocked) {
-              return (
-                <div key={`b-${slot.idx}`} className="rounded-2xl border-2 border-dashed border-slate-200 bg-slate-100/60 flex items-center justify-center text-xs text-slate-400 font-bold min-h-[112px]">
-                  走道
-                </div>
-              );
-            }
-            if (!slot.student) {
-              return (
-                <div key={`e-${slot.idx}`} className="rounded-2xl border-2 border-dashed border-slate-200 bg-white/60 flex items-center justify-center text-xs text-slate-300 font-bold min-h-[112px]">
-                  空位
-                </div>
-              );
-            }
-            return renderCard(slot.student, `s-${slot.idx}`);
-          })}
+        <div className="overflow-x-auto pb-1">
+          <div className="grid gap-2 min-w-[600px]" style={{ gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))` }}>
+            {displaySeats.map(slot => {
+              if (slot.isBlocked) {
+                return (
+                  <div key={`b-${slot.idx}`} className="rounded-2xl border-2 border-dashed border-slate-200 bg-slate-100/60 flex items-center justify-center text-xs text-slate-400 font-bold min-h-[112px]">
+                    走道
+                  </div>
+                );
+              }
+              if (!slot.student) {
+                return (
+                  <div key={`e-${slot.idx}`} className="rounded-2xl border-2 border-dashed border-slate-200 bg-white/60 flex items-center justify-center text-xs text-slate-300 font-bold min-h-[112px]">
+                    空位
+                  </div>
+                );
+              }
+              return renderCard(slot.student, `s-${slot.idx}`);
+            })}
+          </div>
         </div>
+
+        {isTeacherView && (
+          <div className="text-center py-1.5 bg-[#7A848D] text-white font-black rounded-2xl tracking-widest text-xs sm:text-sm shadow-sm">
+            👩‍🏫 講台位置（老師往下看視角）
+          </div>
+        )}
       </div>
-
-      {isTeacherView && (
-        <div className="text-center py-1.5 bg-[#7A848D] text-white font-black rounded-2xl tracking-widest text-xs sm:text-sm shadow-sm">
-          👩‍🏫 講台位置（老師往下看視角）
-        </div>
-      )}
 
       {unseatedStudents.length > 0 && (
         <div className="bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-sm">
@@ -2818,6 +2966,8 @@ function AttendanceBoard({
             {unseatedStudents.map(s => renderCard(s, `u-${s.number}`))}
           </div>
         </div>
+      )}
+        </>
       )}
 
       {/* 💡 學生無聲廣播點名詳情彈窗（大屏鎖定時學生也可直接點看） */}
