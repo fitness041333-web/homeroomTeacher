@@ -35,6 +35,7 @@ try {
 
 const ENV_APP_ID = typeof __app_id !== 'undefined' && __app_id ? __app_id : 'homeroom-affairs-db';
 const DEFAULT_ADMIN_PASSWORD = '8888';
+const DEFAULT_SUPER_ADMIN_PASSWORD = 'admin8888';
 const DEFAULT_COUNSELING_PASSWORD = '0000';
 const LAST_CLASS_STORAGE_KEY = 'homeroom_last_selected_class';
 
@@ -858,6 +859,8 @@ function AttendanceBoard({
   const [activeCollectionId, setActiveCollectionId] = useState(null);
   const [newCollectionTitle, setNewCollectionTitle] = useState('');
   const [reportStatus, setReportStatus] = useState('idle');
+  const [showSpeedReportModal, setShowSpeedReportModal] = useState(false);
+  const [speedReportLateAsAbsent, setSpeedReportLateAsAbsent] = useState([]);
 
   // 無聲廣播與代調課狀態（預設四宮格 A 模式，可隨時切換 B 分頁模式）
   const [sheetBroadcasts, setSheetBroadcasts] = useState([]);
@@ -1540,47 +1543,57 @@ function AttendanceBoard({
     return { sick, personal, official, absent };
   }, [students, todayRecord]);
 
+  // 找出目前標記「遲到」但尚未登記到校時間的同學（供送速報表時勾選是否列入缺曠）
+  const lateNotArrivedList = useMemo(() => {
+    return students.filter(s => {
+      const rec = todayRecord.students?.[String(s.number)];
+      return rec?.status === 'late' && !rec?.time;
+    });
+  }, [students, todayRecord]);
+
   const handleSubmitSpeedReport = () => {
+    if (reportStatus === 'sending') return;
+    // 預設將「遲到尚未到校」的同學預勾選為列入缺曠，送出前可隨時取消或勾選
+    setSpeedReportLateAsAbsent(lateNotArrivedList.map(s => s.number));
+    setShowSpeedReportModal(true);
+  };
+
+  const executeSubmitSpeedReport = async () => {
     if (reportStatus === 'sending') return;
     const numMatch = String(classTitle || '').match(/\d+/);
     const cleanClassCode = numMatch ? numMatch[0] : (String(classTitle || '').replace(/班$/, '').trim() || '803');
-    const formatSeatList = (arr) => (arr.length > 0 ? arr.map(n => `${n}號`).join('、') : '無');
-    const confirmMsg =
-      `確定要送出 ${cleanClassCode} 班（${selectedDate}）速報表嗎？\n\n` +
-      `• 病假：${formatSeatList(reportLists.sick)}\n` +
-      `• 事假：${formatSeatList(reportLists.personal)}\n` +
-      `• 公假：${formatSeatList(reportLists.official)}\n` +
-      `• 缺曠：${formatSeatList(reportLists.absent)}`;
+    const finalAbsentList = Array.from(
+      new Set([...reportLists.absent, ...speedReportLateAsAbsent])
+    ).sort((a, b) => Number(a) - Number(b));
 
-    openConfirm(confirmMsg, async () => {
-      setReportStatus('sending');
-      try {
-        const formData = new URLSearchParams();
-        formData.append('entry.1852037280', cleanClassCode);
-        const appendSeats = (type, seatsArr) => {
-          seatsArr.forEach(seat => {
-            const num = parseInt(seat, 10);
-            if (Number.isNaN(num) || num < 1 || num > 39) return;
-            const fieldId = REPORT_FIELD_MAP[type]?.[Math.floor(num / 10)];
-            if (fieldId) formData.append(fieldId, String(num % 10));
-          });
-        };
-        appendSeats('sick', reportLists.sick);
-        appendSeats('personal', reportLists.personal);
-        appendSeats('official', reportLists.official);
-        appendSeats('absent', reportLists.absent);
+    setShowSpeedReportModal(false);
+    setReportStatus('sending');
+    try {
+      const formData = new URLSearchParams();
+      formData.append('entry.1852037280', cleanClassCode);
+      const appendSeats = (type, seatsArr) => {
+        seatsArr.forEach(seat => {
+          const num = parseInt(seat, 10);
+          if (Number.isNaN(num) || num < 1 || num > 39) return;
+          const fieldId = REPORT_FIELD_MAP[type]?.[Math.floor(num / 10)];
+          if (fieldId) formData.append(fieldId, String(num % 10));
+        });
+      };
+      appendSeats('sick', reportLists.sick);
+      appendSeats('personal', reportLists.personal);
+      appendSeats('official', reportLists.official);
+      appendSeats('absent', finalAbsentList);
 
-        await fetch(REPORT_FORM_URL, { method: 'POST', mode: 'no-cors', body: formData });
-        setReportStatus('done');
-        showToast(`✅ 已成功送出 ${cleanClassCode} 班今日速報表！`);
-        setTimeout(() => setReportStatus('idle'), 4000);
-      } catch (err) {
-        console.error('速報表送出失敗：', err);
-        setReportStatus('error');
-        showToast('❌ 速報表送出失敗，請檢查網路後重試');
-        setTimeout(() => setReportStatus('idle'), 4000);
-      }
-    });
+      await fetch(REPORT_FORM_URL, { method: 'POST', mode: 'no-cors', body: formData });
+      setReportStatus('done');
+      showToast(`✅ 已成功送出 ${cleanClassCode} 班今日速報表！`);
+      setTimeout(() => setReportStatus('idle'), 4000);
+    } catch (err) {
+      console.error('速報表送出失敗：', err);
+      setReportStatus('error');
+      showToast('❌ 速報表送出失敗，請檢查網路後重試');
+      setTimeout(() => setReportStatus('idle'), 4000);
+    }
   };
 
   const displaySeats = useMemo(() => {
@@ -3011,6 +3024,113 @@ function AttendanceBoard({
         </div>
       )}
 
+      {/* 📤 速報表送出確認與「遲到未到校列入缺曠」勾選彈窗 */}
+      {showSpeedReportModal && (() => {
+        const numMatch = String(classTitle || '').match(/\d+/);
+        const cleanClassCode = numMatch ? numMatch[0] : (String(classTitle || '').replace(/班$/, '').trim() || '803');
+        const finalAbsentList = Array.from(
+          new Set([...reportLists.absent, ...speedReportLateAsAbsent])
+        ).sort((a, b) => Number(a) - Number(b));
+        const formatSeatList = (arr) => (arr.length > 0 ? arr.map(n => `${n}號`).join('、') : '無');
+
+        const toggleLateAsAbsent = (seatNum) => {
+          setSpeedReportLateAsAbsent(prev =>
+            prev.includes(seatNum) ? prev.filter(n => n !== seatNum) : [...prev, seatNum]
+          );
+        };
+
+        return (
+          <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-3xl p-6 w-full max-w-md shadow-2xl border-2 border-[#5B7C99] space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-lg font-black text-slate-800 flex items-center gap-2">
+                  📤 確認送出 {cleanClassCode} 班速報表
+                </h3>
+                <button type="button" onClick={() => setShowSpeedReportModal(false)} className="p-1 text-slate-400 hover:text-slate-600">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="text-xs font-bold text-slate-500">
+                申報日期：<span className="text-slate-800 font-black">{selectedDate}</span>
+              </div>
+
+              {lateNotArrivedList.length > 0 && (
+                <div className="bg-[#FFF5EC] border-2 border-[#E0A83B] rounded-2xl p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-[#8A5A10]">
+                      ⏳ 有 {lateNotArrivedList.length} 位同學標記「遲到（尚未到校）」
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSpeedReportLateAsAbsent(
+                          speedReportLateAsAbsent.length === lateNotArrivedList.length
+                            ? []
+                            : lateNotArrivedList.map(s => s.number)
+                        )
+                      }
+                      className="text-[11px] font-black text-[#5B7C99] hover:underline"
+                    >
+                      {speedReportLateAsAbsent.length === lateNotArrivedList.length ? '全部不列入' : '全部列入缺曠'}
+                    </button>
+                  </div>
+                  <p className="text-[11px] font-bold text-[#7A6240]">
+                    請勾選本次速報表要申報為「缺曠」的同學（僅影響本次速報表，不會更動座位表遲到標記）：
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {lateNotArrivedList.map(stu => {
+                      const checked = speedReportLateAsAbsent.includes(stu.number);
+                      return (
+                        <button
+                          key={stu.id}
+                          type="button"
+                          onClick={() => toggleLateAsAbsent(stu.number)}
+                          className={`px-2.5 py-1.5 rounded-xl text-xs font-black border-2 transition flex items-center gap-1 ${
+                            checked
+                              ? 'bg-[#8C533E] text-white border-[#8C533E] shadow-sm'
+                              : 'bg-white text-slate-600 border-slate-200 hover:border-[#8C533E]/50'
+                          }`}
+                        >
+                          <span>{checked ? '☑' : '☐'}</span>
+                          <span>{stu.number}號 {stu.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="bg-slate-50 rounded-2xl p-3.5 border border-slate-200 space-y-1.5 text-sm font-bold text-slate-700">
+                <div>• 🤒 病假：<span className="font-black text-slate-900">{formatSeatList(reportLists.sick)}</span></div>
+                <div>• 📝 事假：<span className="font-black text-slate-900">{formatSeatList(reportLists.personal)}</span></div>
+                <div>• 🏛️ 公假：<span className="font-black text-slate-900">{formatSeatList(reportLists.official)}</span></div>
+                <div className="pt-1 border-t border-slate-200">
+                  • 🚨 缺曠：<span className="font-black text-[#8C533E]">{formatSeatList(finalAbsentList)}</span>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowSpeedReportModal(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 text-slate-600 font-bold text-sm"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={executeSubmitSpeedReport}
+                  className="px-5 py-2 rounded-xl bg-[#5B7C99] hover:bg-[#4A6882] text-white font-black text-sm shadow-sm"
+                >
+                  確定送出速報表
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* 大屏解鎖密碼彈窗 */}
       {showUnlockModal && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
@@ -4264,14 +4384,19 @@ export default function App() {
   const [customAppIdInput, setCustomAppIdInput] = useState('');
 
   const [isAdmin, setIsAdmin] = useState(false);
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [adminPassword, setAdminPassword] = useState('');
+  const [superAdminPassword, setSuperAdminPassword] = useState('');
   const [classPasswords, setClassPasswords] = useState({});
   const [showLoginModal, setShowLoginModal] = useState(false);
+  const [loginRole, setLoginRole] = useState('teacher'); // 'teacher' | 'superAdmin'
   const [loginClass, setLoginClass] = useState('803班');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginError, setLoginError] = useState('');
   const [showChangeCredsModal, setShowChangeCredsModal] = useState(false);
   const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [showChangeSuperPwdModal, setShowChangeSuperPwdModal] = useState(false);
+  const [newSuperPwdInput, setNewSuperPwdInput] = useState('');
 
   // 各班獨立輔導紀錄二級密碼（互不影響）
   const [globalCounselingPassword, setGlobalCounselingPassword] = useState('');
@@ -4295,6 +4420,8 @@ export default function App() {
 
   const isClassDataReadyRef = useRef(false);
   const isRemoteUpdateRef = useRef(false);
+  const cloudClassDocsRef = useRef([]);
+  const deletedClassesRef = useRef([]);
 
   const [students, setStudents] = useState(SAMPLE_STUDENTS);
   const [layout, setLayout] = useState(DEFAULT_LAYOUT);
@@ -4455,9 +4582,9 @@ export default function App() {
         } catch (_) {}
         const pref = getInitialPreferredClass();
         const foundNames = best.classDocs.map(x => x.name).filter(n => !hiddenSet.has(n));
-        let finalList = metaList.length > 0
-          ? metaList.filter(n => !hiddenSet.has(n))
-          : foundNames;
+        cloudClassDocsRef.current = best.classDocs.map(x => x.name);
+        deletedClassesRef.current = Array.from(hiddenSet);
+        let finalList = Array.from(new Set([...metaList, ...foundNames])).filter(n => n && !hiddenSet.has(n));
         if (pref && !hiddenSet.has(pref) && !finalList.includes(pref)) {
           finalList = [pref, ...finalList];
         }
@@ -4490,11 +4617,19 @@ export default function App() {
         const data = snap.data() || {};
         setRawDocSummary(prev => ({ ...prev, metaKeys: Object.keys(data) }));
         const delList = ensureArray(data.deletedClasses).map(sanitizeStr).filter(Boolean);
+        deletedClassesRef.current = delList;
         setDeletedClasses(delList);
         const delSet = new Set(delList);
         const list = ensureArray(data.classes).map(sanitizeStr).filter(c => c && !delSet.has(c));
+        const discovered = cloudClassDocsRef.current.filter(c => c && !delSet.has(c));
         const pref = getInitialPreferredClass();
-        const mergedList = pref && !delSet.has(pref) && !list.includes(pref) ? [pref, ...list] : list;
+        const mergedList = Array.from(
+          new Set([
+            ...(pref && !delSet.has(pref) ? [pref] : []),
+            ...list,
+            ...discovered
+          ])
+        );
         if (mergedList.length > 0) {
           setClasses(mergedList);
           setCurrentClass(prev => (mergedList.includes(prev) ? prev : mergedList[0]));
@@ -4502,6 +4637,9 @@ export default function App() {
         const globalPwd = data.password ?? data.adminPassword ?? data.passcode ?? data.pin ?? data.adminCreds?.password;
         if (globalPwd !== undefined && globalPwd !== null && String(globalPwd).trim() !== '') {
           setAdminPassword(String(globalPwd));
+        }
+        if (data.superAdminPassword !== undefined && data.superAdminPassword !== null && String(data.superAdminPassword).trim() !== '') {
+          setSuperAdminPassword(String(data.superAdminPassword));
         }
         if (data.counselingPassword !== undefined && data.counselingPassword !== null && String(data.counselingPassword).trim() !== '') {
           setGlobalCounselingPassword(String(data.counselingPassword));
@@ -4541,6 +4679,26 @@ export default function App() {
     return () => unsub();
   }, [activeDbSource, isScanningDb]);
 
+  // 即時監聽雲端 classData 內所有班級文件，確保所有已建立的班級都會自動出現在班級清單中
+  useEffect(() => {
+    if (!db || isScanningDb) return;
+    const colRef = getClassCollectionRef(activeDbSource);
+    const unsub = onSnapshot(colRef, (snap) => {
+      const docNames = snap.docs.map(d => sanitizeStr(d.id)).filter(Boolean);
+      cloudClassDocsRef.current = docNames;
+      const delSet = new Set(deletedClassesRef.current);
+      const validDocs = docNames.filter(n => !delSet.has(n));
+      if (validDocs.length > 0) {
+        setClasses(prev => {
+          const merged = Array.from(new Set([...prev.filter(c => !delSet.has(c)), ...validDocs]));
+          return merged.length === prev.length && merged.every((v, i) => v === prev[i]) ? prev : merged;
+        });
+      }
+    }, (err) => {
+      console.warn('Class collection watch error:', err);
+    });
+    return () => unsub();
+  }, [activeDbSource, isScanningDb]);
   useEffect(() => {
     setCustomPrintTitle(`臺北市立中山國中 ${currentClass}`);
     setIsCounselingUnlocked(false);
@@ -4712,6 +4870,24 @@ export default function App() {
 
   const handleLoginSubmit = async (e) => {
     e.preventDefault();
+
+    // 1. 系統管理員登入（擁有新增／改名／刪除班級、重設各班密碼與跨班管理權限）
+    if (loginRole === 'superAdmin') {
+      const expectedSuperPwd = superAdminPassword || DEFAULT_SUPER_ADMIN_PASSWORD;
+      if (loginPassword.trim() === String(expectedSuperPwd)) {
+        setIsSuperAdmin(true);
+        setIsAdmin(true);
+        setShowLoginModal(false);
+        setLoginPassword('');
+        setLoginError('');
+        showToast('👑 已登入系統管理員模式！可自由設定與管理所有班級');
+      } else {
+        setLoginError('系統管理員密碼錯誤！');
+      }
+      return;
+    }
+
+    // 2. 一般班級導師登入
     const targetClass = loginClass || currentClass;
     const validPasswords = new Set();
 
@@ -4738,6 +4914,7 @@ export default function App() {
 
     if (validPasswords.has(loginPassword.trim())) {
       if (targetClass !== currentClass) setCurrentClass(targetClass);
+      setIsSuperAdmin(false);
       setIsAdmin(true);
       setShowLoginModal(false);
       setLoginPassword('');
@@ -4750,9 +4927,63 @@ export default function App() {
 
   const handleLogoutAdmin = () => {
     setIsAdmin(false);
+    setIsSuperAdmin(false);
     setIsCounselingUnlocked(false);
     setActiveTab('attendance');
     showToast('🔒 已鎖定回早自習快速點名模式');
+  };
+
+  const handleClassSelectChange = (nextClass) => {
+    if (nextClass === currentClass) return;
+    setCurrentClass(nextClass);
+    // 一般導師切換到其他班級時自動鎖定回早自習畫面；系統管理員可跨班保持登入
+    if (isAdmin && !isSuperAdmin) {
+      setIsAdmin(false);
+      setIsCounselingUnlocked(false);
+      setActiveTab('attendance');
+      showToast(`🔒 已切換至【${nextClass}】，請重新登入該班導師後台`);
+    }
+  };
+
+  const handleSaveSuperAdminPwd = (e) => {
+    e.preventDefault();
+    const pwd = newSuperPwdInput.trim();
+    if (!pwd) return;
+    setSuperAdminPassword(pwd);
+    if (db) {
+      setDoc(getMetaRef(activeDbSource), { superAdminPassword: pwd }, { merge: true }).catch(() => {});
+    }
+    setNewSuperPwdInput('');
+    setShowChangeSuperPwdModal(false);
+    showToast('✅ 已更新系統管理員密碼並同步雲端');
+  };
+
+  const handleSetClassPasswordByAdmin = (targetCls) => {
+    if (!isSuperAdmin) return;
+    openPrompt(`設定【${targetCls}】的導師登入密碼：`, '', (val) => {
+      const pwd = val.trim();
+      if (!pwd) return;
+      setClassPasswords(prev => ({ ...prev, [targetCls]: pwd }));
+      if (db) {
+        setDoc(getClassDocRef(activeDbSource, targetCls), { password: pwd }, { merge: true }).catch(() => {});
+        setDoc(getMetaRef(activeDbSource), { classPasswords: { [targetCls]: pwd } }, { merge: true }).catch(() => {});
+      }
+      showToast(`🔑 已更新【${targetCls}】導師密碼`);
+    }, '請輸入新的班級密碼');
+  };
+
+  const handleSetClassCounselingPasswordByAdmin = (targetCls) => {
+    if (!isSuperAdmin) return;
+    openPrompt(`設定【${targetCls}】的專屬輔導紀錄二級密碼：`, '', (val) => {
+      const pwd = val.trim();
+      if (!pwd) return;
+      setClassCounselingPasswords(prev => ({ ...prev, [targetCls]: pwd }));
+      if (db) {
+        setDoc(getClassDocRef(activeDbSource, targetCls), { counselingPassword: pwd }, { merge: true }).catch(() => {});
+        setDoc(getMetaRef(activeDbSource), { classCounselingPasswords: { [targetCls]: pwd } }, { merge: true }).catch(() => {});
+      }
+      showToast(`🛡️ 已更新【${targetCls}】專屬輔導紀錄密碼（不影響其他班級）`);
+    }, '請輸入該班專屬輔導二級密碼');
   };
 
   const handleSaveNewCreds = (e) => {
@@ -4809,10 +5040,39 @@ export default function App() {
     if (classPasswords[currentClass]) valid.add(String(classPasswords[currentClass]));
     if (adminPassword) valid.add(String(adminPassword));
     if (valid.size === 0) valid.add(DEFAULT_ADMIN_PASSWORD);
+    valid.add(String(superAdminPassword || DEFAULT_SUPER_ADMIN_PASSWORD));
     return valid.has(String(pwd));
   };
 
+  const handleSyncCloudClasses = async () => {
+    if (!isSuperAdmin) {
+      showToast('🔒 僅系統管理員可執行此操作');
+      return;
+    }
+    if (!db) {
+      showToast('⚠️ 目前為本機模式，無法掃描雲端班級');
+      return;
+    }
+    try {
+      const snap = await getDocs(getClassCollectionRef(activeDbSource));
+      const docNames = snap.docs.map(d => sanitizeStr(d.id)).filter(Boolean);
+      cloudClassDocsRef.current = docNames;
+      const delSet = new Set(deletedClassesRef.current);
+      const merged = Array.from(new Set([...classes, ...docNames])).filter(c => c && !delSet.has(c));
+      setClasses(merged);
+      await setDoc(getMetaRef(activeDbSource), { classes: merged }, { merge: true }).catch(() => {});
+      showToast(`✅ 已同步雲端所有班級（共 ${merged.length} 個班級）`);
+    } catch (err) {
+      console.warn('Sync cloud classes error:', err);
+      showToast('❌ 同步雲端班級失敗，請稍後再試');
+    }
+  };
+
   const handleAddClass = () => {
+    if (!isSuperAdmin) {
+      showToast('🔒 僅系統管理員可新增班級');
+      return;
+    }
     openPrompt('請輸入新班級名稱（例如：804班）', '', (name) => {
       const clean = name.trim();
       if (!clean) return;
@@ -4830,6 +5090,10 @@ export default function App() {
   };
 
   const handleRenameClass = (oldName) => {
+    if (!isSuperAdmin) {
+      showToast('🔒 僅系統管理員可修改班級名稱');
+      return;
+    }
     openPrompt(`重新命名班級【${oldName}】為：`, oldName, async (newNameRaw) => {
       const newName = newNameRaw.trim();
       if (!newName || newName === oldName) return;
@@ -4898,6 +5162,10 @@ export default function App() {
   };
 
   const handleDeleteClass = (targetName) => {
+    if (!isSuperAdmin) {
+      showToast('🔒 僅系統管理員可刪除班級');
+      return;
+    }
     if (classes.length <= 1) {
       showToast('⚠️ 至少需保留一個班級');
       return;
@@ -5455,30 +5723,72 @@ export default function App() {
           <form onSubmit={handleLoginSubmit} className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center"><Lock className="w-5 h-5" /></div>
+                <div className={`w-10 h-10 rounded-2xl flex items-center justify-center ${loginRole === 'superAdmin' ? 'bg-amber-100 text-amber-800' : 'bg-indigo-50 text-indigo-600'}`}>
+                  {loginRole === 'superAdmin' ? <Shield className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
+                </div>
                 <div>
-                  <h3 className="text-lg font-black text-slate-800">導師後台登入</h3>
-                  <p className="text-[11px] font-bold text-slate-400">選擇班級並輸入您設定的密碼</p>
+                  <h3 className="text-lg font-black text-slate-800">
+                    {loginRole === 'superAdmin' ? '系統管理員登入' : '導師後台登入'}
+                  </h3>
+                  <p className="text-[11px] font-bold text-slate-400">
+                    {loginRole === 'superAdmin' ? '管理所有班級、重設各班密碼與跨班檢視' : '選擇班級並輸入該班導師密碼'}
+                  </p>
                 </div>
               </div>
               <button type="button" onClick={() => { setShowLoginModal(false); setLoginError(''); }} className="p-1 text-slate-400 hover:text-slate-600"><X className="w-5 h-5" /></button>
             </div>
+
+            <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-2xl">
+              <button
+                type="button"
+                onClick={() => { setLoginRole('teacher'); setLoginError(''); setLoginPassword(''); }}
+                className={`py-2 rounded-xl text-xs font-black transition ${loginRole === 'teacher' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+              >
+                👩‍🏫 班級導師
+              </button>
+              <button
+                type="button"
+                onClick={() => { setLoginRole('superAdmin'); setLoginError(''); setLoginPassword(''); }}
+                className={`py-2 rounded-xl text-xs font-black transition ${loginRole === 'superAdmin' ? 'bg-[#976666] text-white shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+              >
+                👑 系統管理員
+              </button>
+            </div>
+
             <div className="space-y-3 text-sm">
+              {loginRole === 'teacher' ? (
+                <label className="block">
+                  <span className="font-bold text-slate-600">選擇班級</span>
+                  <select value={loginClass} onChange={e => setLoginClass(e.target.value)} className="mt-1 w-full border-2 border-slate-200 rounded-xl p-2.5 font-black text-indigo-700 bg-indigo-50/40 outline-none focus:border-indigo-500">
+                    {classes.map(c => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                </label>
+              ) : (
+                !superAdminPassword && (
+                  <div className="text-[11px] font-black text-amber-800 bg-amber-50 border border-amber-200 p-2.5 rounded-xl">
+                    💡 初次使用預設管理員密碼：<span className="font-mono text-xs">admin8888</span>（登入後可在班級管理中修改）
+                  </div>
+                )
+              )}
               <label className="block">
-                <span className="font-bold text-slate-600">選擇班級</span>
-                <select value={loginClass} onChange={e => setLoginClass(e.target.value)} className="mt-1 w-full border-2 border-slate-200 rounded-xl p-2.5 font-black text-indigo-700 bg-indigo-50/40 outline-none focus:border-indigo-500">
-                  {classes.map(c => <option key={c} value={c}>{c}</option>)}
-                </select>
-              </label>
-              <label className="block">
-                <span className="font-bold text-slate-600">登入密碼</span>
-                <input type="password" autoFocus required value={loginPassword} onChange={e => setLoginPassword(e.target.value)} placeholder="請輸入您的班級密碼" className="mt-1 w-full border-2 border-slate-200 rounded-xl p-2.5 font-bold outline-none focus:border-indigo-500" />
+                <span className="font-bold text-slate-600">{loginRole === 'superAdmin' ? '系統管理員密碼' : '登入密碼'}</span>
+                <input
+                  type="password"
+                  autoFocus
+                  required
+                  value={loginPassword}
+                  onChange={e => setLoginPassword(e.target.value)}
+                  placeholder={loginRole === 'superAdmin' ? '請輸入系統管理員密碼' : '請輸入您的班級密碼'}
+                  className="mt-1 w-full border-2 border-slate-200 rounded-xl p-2.5 font-bold outline-none focus:border-indigo-500"
+                />
               </label>
               {loginError && <p className="text-xs font-bold text-rose-600 bg-rose-50 p-2.5 rounded-xl">{loginError}</p>}
             </div>
             <div className="flex justify-end gap-2 pt-1">
               <button type="button" onClick={() => { setShowLoginModal(false); setLoginError(''); }} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-600 font-bold text-sm">取消</button>
-              <button type="submit" className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-sm">登入後台</button>
+              <button type="submit" className={`px-5 py-2 rounded-xl text-white font-black text-sm ${loginRole === 'superAdmin' ? 'bg-[#976666] hover:bg-[#7F5252]' : 'bg-indigo-600 hover:bg-indigo-700'}`}>
+                {loginRole === 'superAdmin' ? '登入管理員' : '登入後台'}
+              </button>
             </div>
           </form>
         </div>
@@ -5504,32 +5814,48 @@ export default function App() {
         </div>
       )}
 
-      {showClassManagerModal && (
+      {showClassManagerModal && isSuperAdmin && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-[90] flex items-center justify-center p-4 no-print">
-          <div className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl space-y-4">
+          <div className="bg-white rounded-3xl p-6 max-w-2xl w-full shadow-2xl space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-black text-slate-800 flex items-center gap-2"><Settings className="w-5 h-5 text-indigo-600" /> 班級清單與多班共用管理</h3>
+              <h3 className="text-lg font-black text-slate-800 flex items-center gap-2">
+                <Settings className="w-5 h-5 text-[#976666]" /> 👑 系統管理員・班級清單設定（共 {classes.length} 班）
+              </h3>
               <button onClick={() => setShowClassManagerModal(false)} className="p-1 text-slate-400 hover:text-slate-600"><X className="w-5 h-5" /></button>
             </div>
             <div className="text-xs font-bold text-slate-600 bg-slate-50 p-3 rounded-2xl border border-slate-200 space-y-1">
-              <div>💡 <strong>給別班老師使用方式：</strong></div>
-              <div>1. 新增該班級後，點右側「複製專屬連結」傳給該班老師，打開就會直接進入他們的班級（不會先跳您的班）。</div>
-              <div>2. 切換到該班級後點右上角 <KeyRound className="w-3.5 h-3.5 inline text-indigo-600" /> 可為該班設定獨立的導師後台密碼。</div>
+              <div>💡 <strong>系統管理員專屬權限：</strong></div>
+              <div>1. 新增班級後，可點「設密碼」為各班設定獨立導師密碼，再點「複製專屬連結」傳給該班老師。</div>
+              <div>2. 一般班級導師登入後僅能操作自己的班務，無法看到此管理視窗或增刪其他班級。</div>
             </div>
             <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
               {classes.map(cls => (
-                <div key={cls} className={`flex items-center justify-between p-3 rounded-2xl border-2 ${currentClass === cls ? 'border-indigo-400 bg-indigo-50/50' : 'border-slate-200 bg-slate-50/60'}`}>
+                <div key={cls} className={`flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl border-2 ${currentClass === cls ? 'border-indigo-400 bg-indigo-50/50' : 'border-slate-200 bg-slate-50/60'}`}>
                   <div className="flex items-center gap-2">
                     <span className="font-black text-sm text-slate-800">{cls}</span>
                     {currentClass === cls && <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-black">目前檢視</span>}
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       onClick={() => handleCopyClassLink(cls)}
                       title="複製此班級專屬網址"
                       className="px-2.5 py-1 rounded-lg bg-[#EEF2EE] border border-[#CCD2CC] text-xs font-black text-[#4F6151] hover:bg-[#7E9280] hover:text-white flex items-center gap-1 transition"
                     >
-                      <Copy className="w-3 h-3" /> 複製專屬連結
+                      <Copy className="w-3 h-3" /> 複製連結
+                    </button>
+                    <button
+                      onClick={() => handleSetClassPasswordByAdmin(cls)}
+                      title="設定或重設此班級導師密碼"
+                      className="px-2.5 py-1 rounded-lg bg-[#EDF1F4] border border-[#C5D0DA] text-xs font-black text-[#3F5364] hover:bg-[#5C7488] hover:text-white flex items-center gap-1 transition"
+                    >
+                      <KeyRound className="w-3 h-3" /> 導師密碼
+                    </button>
+                    <button
+                      onClick={() => handleSetClassCounselingPasswordByAdmin(cls)}
+                      title="設定此班級專屬的輔導紀錄二級密碼（各班獨立）"
+                      className="px-2.5 py-1 rounded-lg bg-[#F5ECEC] border border-[#C09D9B] text-xs font-black text-[#835555] hover:bg-[#976666] hover:text-white flex items-center gap-1 transition"
+                    >
+                      <Shield className="w-3 h-3" /> 輔導密碼
                     </button>
                     <button
                       onClick={() => handleRenameClass(cls)}
@@ -5553,13 +5879,48 @@ export default function App() {
                 </div>
               ))}
             </div>
-            <div className="flex justify-between items-center pt-2 border-t border-slate-100">
-              <button onClick={handleAddClass} className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs flex items-center gap-1">
-                <Plus className="w-4 h-4" /> 新增班級
-              </button>
+            <div className="flex flex-wrap justify-between items-center gap-2 pt-2 border-t border-slate-100">
+              <div className="flex flex-wrap items-center gap-2">
+                <button onClick={handleAddClass} className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs flex items-center gap-1">
+                  <Plus className="w-4 h-4" /> 新增班級
+                </button>
+                <button onClick={handleSyncCloudClasses} className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200 font-black text-xs flex items-center gap-1">
+                  <RefreshCw className="w-3.5 h-3.5" /> 同步雲端班級
+                </button>
+                <button onClick={() => { setNewSuperPwdInput(''); setShowChangeSuperPwdModal(true); }} className="px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-black text-xs flex items-center gap-1">
+                  <KeyRound className="w-3.5 h-3.5" /> 改管理員密碼
+                </button>
+              </div>
               <button onClick={() => setShowClassManagerModal(false)} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs">完成</button>
             </div>
           </div>
+        </div>
+      )}
+
+      {showChangeSuperPwdModal && isSuperAdmin && (
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-[92] flex items-center justify-center p-4 no-print">
+          <form onSubmit={handleSaveSuperAdminPwd} className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-black text-slate-800 flex items-center gap-1.5">
+                <Shield className="w-4 h-4 text-[#976666]" /> 修改系統管理員密碼
+              </h3>
+              <button type="button" onClick={() => setShowChangeSuperPwdModal(false)} className="p-1 text-slate-400 hover:text-slate-600"><X className="w-5 h-5" /></button>
+            </div>
+            <p className="text-xs font-bold text-slate-500">此密碼用於登入「👑 系統管理員」管理所有班級與重設各班密碼。</p>
+            <input
+              type="password"
+              autoFocus
+              required
+              value={newSuperPwdInput}
+              onChange={e => setNewSuperPwdInput(e.target.value)}
+              placeholder="請輸入新的系統管理員密碼"
+              className="w-full border-2 border-slate-200 rounded-xl p-2.5 font-bold outline-none focus:border-[#976666]"
+            />
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" onClick={() => setShowChangeSuperPwdModal(false)} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-600 font-bold text-sm">取消</button>
+              <button type="submit" className="px-5 py-2 rounded-xl bg-[#976666] hover:bg-[#7F5252] text-white font-black text-sm">儲存變更</button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -5641,18 +6002,18 @@ export default function App() {
             </div>
             <span className="font-black text-base text-[#4A5056] hidden xl:block">導師班務系統</span>
             <div className="flex items-center gap-1 bg-[#EFECE6] border border-[#DBD2C9] rounded-xl px-2 py-1">
-              <select value={currentClass} onChange={e => setCurrentClass(e.target.value)} className="bg-transparent font-black text-[#5B656E] text-sm outline-none cursor-pointer">
+              <select value={currentClass} onChange={e => handleClassSelectChange(e.target.value)} className="bg-transparent font-black text-[#5B656E] text-sm outline-none cursor-pointer">
                 {classes.map(c => <option key={c} value={c}>{c}</option>)}
               </select>
               <button onClick={() => handleCopyClassLink(currentClass)} title="複製本班專屬網址（分享給該班老師或加入書籤）" className="p-1 rounded-lg bg-[#FAF9F6] border border-[#DBD2C9] text-[#5B656E] hover:bg-[#7A848D] hover:text-white transition">
                 <Copy className="w-3.5 h-3.5" />
               </button>
-              {isAdmin && (
+              {isSuperAdmin && (
                 <>
-                  <button onClick={handleAddClass} title="新增班級" className="p-1 rounded-lg bg-[#7A848D] text-white hover:bg-[#67717A] transition">
+                  <button onClick={handleAddClass} title="新增班級（系統管理員）" className="p-1 rounded-lg bg-[#976666] text-white hover:bg-[#7F5252] transition">
                     <Plus className="w-3.5 h-3.5" />
                   </button>
-                  <button onClick={() => setShowClassManagerModal(true)} title="管理／刪除班級" className="p-1 rounded-lg bg-[#FAF9F6] border border-[#DBD2C9] text-[#7A848D] hover:bg-[#F5ECEC] hover:text-[#976666] hover:border-[#C09D9B] transition">
+                  <button onClick={() => setShowClassManagerModal(true)} title="管理／設定班級（系統管理員）" className="p-1 rounded-lg bg-[#FAF9F6] border border-[#C09D9B] text-[#976666] hover:bg-[#976666] hover:text-white transition">
                     <Settings className="w-3.5 h-3.5" />
                   </button>
                 </>
@@ -5700,16 +6061,25 @@ export default function App() {
 
             {!isAdmin ? (
               <button
-                onClick={() => { setLoginClass(currentClass); setLoginError(''); setShowLoginModal(true); }}
+                onClick={() => { setLoginRole('teacher'); setLoginClass(currentClass); setLoginError(''); setShowLoginModal(true); }}
                 className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs sm:text-sm flex items-center gap-1.5 shadow-md transition"
               >
-                <Lock className="w-4 h-4" /> 導師登入後台
+                <Lock className="w-4 h-4" /> 導師 / 管理員登入
               </button>
             ) : (
               <div className="flex items-center gap-1.5">
+                {isSuperAdmin && (
+                  <button
+                    onClick={() => setShowClassManagerModal(true)}
+                    title="開啟系統管理員班級管理"
+                    className="px-2.5 py-2 rounded-xl bg-[#976666] hover:bg-[#7F5252] text-white font-black text-xs flex items-center gap-1 shadow-sm transition"
+                  >
+                    👑 班級管理
+                  </button>
+                )}
                 <button
                   onClick={() => { setNewPasswordInput(''); setShowChangeCredsModal(true); }}
-                  title="修改導師後台密碼"
+                  title="修改目前班級導師密碼"
                   className="p-2 rounded-xl bg-slate-100 hover:bg-indigo-100 text-slate-600 hover:text-indigo-700 transition"
                 >
                   <KeyRound className="w-4 h-4" />
