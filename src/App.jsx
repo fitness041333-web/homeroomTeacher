@@ -862,6 +862,42 @@ function AttendanceBoard({
   const [showSpeedReportModal, setShowSpeedReportModal] = useState(false);
   const [speedReportLateAsAbsent, setSpeedReportLateAsAbsent] = useState([]);
 
+  // 操作復原堆疊（支援聯絡簿、收件追蹤、歸檔與點名操作連續恢復上一動，最多保留 15 步）
+  const [undoStack, setUndoStack] = useState([]);
+
+  const pushUndo = (label) => {
+    const snapshot = JSON.parse(JSON.stringify(attendanceData || { records: {}, stats: {} }));
+    setUndoStack(prev => [{ id: Date.now() + Math.random(), label, snapshot }, ...prev].slice(0, 15));
+  };
+
+  const handleUndoLastAction = () => {
+    if (isScreenLocked || undoStack.length === 0) return;
+    const [latest, ...rest] = undoStack;
+    onUpdateAttendance(latest.snapshot);
+    setUndoStack(rest);
+    showToast(`↩️ 已恢復上一動：${latest.label}`);
+  };
+
+  // 切換班級時清空復原堆疊，避免跨班誤套用舊資料
+  useEffect(() => {
+    setUndoStack([]);
+  }, [classTitle]);
+
+  // 支援電腦鍵盤 Ctrl+Z / Cmd+Z 快速恢復上一動（輸入框打字時不攔截）
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (isScreenLocked || undoStack.length === 0) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        const tag = document.activeElement?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        e.preventDefault();
+        handleUndoLastAction();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isScreenLocked, undoStack]);
+
   // 無聲廣播與代調課狀態（預設四宮格 A 模式，可隨時切換 B 分頁模式）
   const [sheetBroadcasts, setSheetBroadcasts] = useState([]);
   const [sheetScheduleChanges, setSheetScheduleChanges] = useState([]);
@@ -1117,6 +1153,7 @@ function AttendanceBoard({
   const handleToggleNoContactBook = () => {
     if (isScreenLocked) return;
     const nextVal = !todayRecord.noContactBook;
+    pushUndo(nextVal ? '設為今日免收聯絡簿' : '恢復聯絡簿點名');
     onUpdateAttendance({
       ...attendanceData,
       records: { ...records, [selectedDate]: { ...todayRecord, noContactBook: nextVal } }
@@ -1126,6 +1163,7 @@ function AttendanceBoard({
 
   const handleMarkAllContactSubmitted = (submitted) => {
     if (isScreenLocked || todayRecord.noContactBook) return;
+    pushUndo(submitted ? '全班聯絡簿標記已交' : '重設全班聯絡簿未交');
     const nextStudents = { ...(todayRecord.students || {}) };
     students.forEach(s => {
       const key = String(s.number);
@@ -1202,6 +1240,7 @@ function AttendanceBoard({
 
   const handleSelectLeaveType = (student, leaveType) => {
     if (!student || isScreenLocked) return;
+    pushUndo(`請假(${leaveType})：${student.number}號 ${student.name}`);
     const key = String(student.number);
     const currentDayStudents = { ...(todayRecord.students || {}) };
     const prev = currentDayStudents[key] || { status: 'ontime', contactBookSubmitted: false };
@@ -1218,6 +1257,7 @@ function AttendanceBoard({
   const handleLateFollowUpAction = (actionType, leaveType = '') => {
     if (!lateFollowUpTarget) return;
     const { student, customTime } = lateFollowUpTarget;
+    pushUndo(`修改遲到狀態：${student.number}號 ${student.name}`);
     const key = String(student.number);
     const currentDayStudents = { ...(todayRecord.students || {}) };
     const prev = currentDayStudents[key] || { status: 'late', contactBookSubmitted: false };
@@ -1287,6 +1327,7 @@ function AttendanceBoard({
         showToast('📋 請先在上方新增或選擇一個收件項目');
         return;
       }
+      pushUndo(`收件(${activeCollection.title})：${student.number}號 ${student.name}`);
       const prevSubmitted = ensureArray(activeCollection.submitted).map(String);
       const exists = prevSubmitted.includes(key);
       const nextSubmitted = exists ? prevSubmitted.filter(n => n !== key) : [...prevSubmitted, key];
@@ -1307,6 +1348,7 @@ function AttendanceBoard({
         setLateFollowUpTarget({ student, customTime: prev.time || timeHM });
         return;
       } else {
+        pushUndo(`登記遲到：${student.number}號 ${student.name}`);
         next.status = 'late';
         next.leaveType = '';
         next.time = '';
@@ -1314,6 +1356,7 @@ function AttendanceBoard({
       }
     } else if (mode === 'leave') {
       if (prev.status === 'leave') {
+        pushUndo(`取消請假：${student.number}號 ${student.name}`);
         next.status = 'ontime';
         next.leaveType = '';
         next.time = '';
@@ -1324,11 +1367,13 @@ function AttendanceBoard({
       }
     } else if (mode === 'truant') {
       if (prev.status === 'truant') {
+        pushUndo(`取消曠課：${student.number}號 ${student.name}`);
         next.status = 'ontime';
         next.leaveType = '';
         next.time = '';
         triggerPop(key, '✨ 取消曠課', 'emerald');
       } else {
+        pushUndo(`登記曠課：${student.number}號 ${student.name}`);
         next.status = 'truant';
         next.leaveType = '';
         next.time = '';
@@ -1339,6 +1384,7 @@ function AttendanceBoard({
         showToast('今天已設定「不用繳聯絡簿」喔！');
         return;
       }
+      pushUndo(`聯絡簿點名：${student.number}號 ${student.name}`);
       const nowSubmitted = !prev.contactBookSubmitted;
       next.contactBookSubmitted = nowSubmitted;
       next.contactBookMissing = !nowSubmitted;
@@ -1710,6 +1756,7 @@ function AttendanceBoard({
 
   const handleQuickSubmitContact = (student) => {
     if (isScreenLocked || todayRecord.noContactBook) return;
+    pushUndo(`聯絡簿已交：${student.number}號 ${student.name}`);
     const key = String(student.number);
     const prev = todayRecord.students?.[key] || { status: 'ontime', time: '' };
     onUpdateAttendance({
@@ -1731,6 +1778,8 @@ function AttendanceBoard({
   // 首頁解鎖後，直接點擊「尚未繳交名單」中的學生名字即可標記已收件並消掉
   const handleQuickSubmitCollection = (colId, student) => {
     if (isScreenLocked || !student) return;
+    const targetCol = collections.find(c => c.id === colId);
+    pushUndo(`收件(${targetCol?.title || '項目'})：${student.number}號 ${student.name}`);
     const key = String(student.number);
     const nextCollections = collections.map(c => {
       if (c.id !== colId) return c;
@@ -1747,6 +1796,7 @@ function AttendanceBoard({
   const handleQuickArchiveCollection = (col) => {
     if (isScreenLocked || !col) return;
     openConfirm(`將收件項目「${col.title}」歸檔隱藏嗎？`, () => {
+      pushUndo(`歸檔收件項目：${col.title}`);
       const nextCollections = collections.map(c =>
         c.id === col.id ? { ...c, archived: true } : c
       );
@@ -2488,6 +2538,16 @@ function AttendanceBoard({
                   <button onClick={() => setMode('collect')} className={`px-3 py-1.5 rounded-xl font-bold text-xs sm:text-sm transition flex items-center gap-1 ${mode === 'collect' ? 'bg-[#5C7488] text-white shadow-md' : 'bg-[#E9EFF4] text-[#4A6072] hover:bg-[#DCE6EE]'}`}>
                     📋 收件追蹤 ({activeCollections.length})
                   </button>
+                  {undoStack.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleUndoLastAction}
+                      title={`恢復上一動：${undoStack[0].label}（快捷鍵 Ctrl+Z）`}
+                      className="px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-black text-xs sm:text-sm transition flex items-center gap-1 shadow-sm"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" /> 恢復上一動 ({undoStack.length})
+                    </button>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -2707,13 +2767,25 @@ function AttendanceBoard({
             </div>
 
             <div className="bg-[#F4EFE8] border-2 border-[#C7B9A9] rounded-2xl p-3 shadow-sm">
-              <div className="flex items-center justify-between mb-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
                 <span className="text-xs sm:text-sm font-black text-[#6B5C4D]">
                   📓 聯絡簿尚未繳交 ({todayRecord.noContactBook ? '今日免收' : `${todayUnsubmittedContactList.length} 人`})
                 </span>
-                {!isScreenLocked && !todayRecord.noContactBook && todayUnsubmittedContactList.length > 0 && (
-                  <span className="text-[11px] font-bold text-[#8A7763]">點擊名字可直接標記已交</span>
-                )}
+                <div className="flex items-center gap-1.5">
+                  {!isScreenLocked && undoStack.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleUndoLastAction}
+                      title={`恢復上一動：${undoStack[0].label}`}
+                      className="px-2 py-0.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-[11px] font-black flex items-center gap-1 transition"
+                    >
+                      <RotateCcw className="w-3 h-3" /> 恢復上一動
+                    </button>
+                  )}
+                  {!isScreenLocked && !todayRecord.noContactBook && todayUnsubmittedContactList.length > 0 && (
+                    <span className="text-[11px] font-bold text-[#8A7763]">點擊名字可直接標記已交</span>
+                  )}
+                </div>
               </div>
               {todayRecord.noContactBook ? (
                 <div className="text-xs font-black text-[#4F6151] bg-white/75 px-3 py-1.5 rounded-xl border border-[#CCD2CC]">
@@ -2803,13 +2875,25 @@ function AttendanceBoard({
           {/* 各項收件尚未繳交名單（首頁解鎖後可直接點擊消掉與歸檔，免進後台） */}
           {activeCollections.length > 0 && (
             <div className="bg-[#EDF1F4] border-2 border-[#99A8B5] rounded-2xl p-3 shadow-sm space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-1">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span className="text-xs sm:text-sm font-black text-[#3F5364]">
                   📋 班級各項待繳交追蹤（尚未繳交名單）
                 </span>
-                <span className="text-[11px] font-bold text-[#5C7488]">
-                  {isScreenLocked ? '請未交同學儘速補交給老師或股長' : '點擊名字即可直接標記已交並消掉'}
-                </span>
+                <div className="flex items-center gap-2">
+                  {!isScreenLocked && undoStack.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleUndoLastAction}
+                      title={`恢復上一動：${undoStack[0].label}`}
+                      className="px-2 py-0.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-[11px] font-black flex items-center gap-1 transition"
+                    >
+                      <RotateCcw className="w-3 h-3" /> 恢復上一動
+                    </button>
+                  )}
+                  <span className="text-[11px] font-bold text-[#5C7488]">
+                    {isScreenLocked ? '請未交同學儘速補交給老師或股長' : '點擊名字即可直接標記已交並消掉'}
+                  </span>
+                </div>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                 {activeCollections.map(col => {
