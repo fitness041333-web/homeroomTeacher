@@ -449,6 +449,37 @@ const parseSchoolSheetRows = (rows, classTitle) => {
   const scheduleDatesSeen = new Set();
   const consumedCells = new Set(); // 僅標記課表使用的儲存格 `${r}:${c}`，絕不誤吃同列右邊的無聲廣播
 
+  // 同步偵測學校試算表上的更新日期，以及「速報表 / 小當家」已填或未填狀態
+  let sheetUpdatedDate = '';
+  let sheetQuickReportStatus = null; // 'done' | 'pending' | null
+  let sheetLunchStatus = null; // 'done' | 'pending' | null
+
+  rows.forEach((row) => {
+    const cells = (row || []).map(c => normalizeFullWidth(c).trim());
+    if (!sheetUpdatedDate) {
+      for (const c of cells) {
+        if (c.includes('更新')) {
+          const d = extractDateStrFromCell(c);
+          if (d) {
+            sheetUpdatedDate = d;
+            break;
+          }
+        }
+      }
+    }
+    const firstTwo = cells.slice(0, 2);
+    if (firstTwo.some(c => c === '速報表')) {
+      const rest = cells.slice(1);
+      if (rest.some(c => /^已填/.test(c))) sheetQuickReportStatus = 'done';
+      else if (rest.some(c => /^未填/.test(c))) sheetQuickReportStatus = 'pending';
+    }
+    if (firstTwo.some(c => c === '小當家')) {
+      const rest = cells.slice(1);
+      if (rest.some(c => /^已填/.test(c))) sheetLunchStatus = 'done';
+      else if (rest.some(c => /^未填/.test(c))) sheetLunchStatus = 'pending';
+    }
+  });
+
   // 1. 尋找「節次 1~8」表頭列（支援欄位在任意位置）
   let periodColMap = {};
   let headerRowIdx = -1;
@@ -657,6 +688,11 @@ const parseSchoolSheetRows = (rows, classTitle) => {
     broadcasts,
     scheduleChanges,
     scheduleDates: Array.from(scheduleDatesSeen).sort(),
+    sheetStatus: {
+      updatedDate: sheetUpdatedDate,
+      quickReport: sheetQuickReportStatus,
+      lunch: sheetLunchStatus
+    },
     debugInfo: {
       targetClassCode: classCode || '(無3碼)',
       detectedClasses: Array.from(allDetectedClasses),
@@ -940,6 +976,7 @@ function AttendanceBoard({
   const [sheetBroadcasts, setSheetBroadcasts] = useState([]);
   const [sheetScheduleChanges, setSheetScheduleChanges] = useState([]);
   const [sheetScheduleDates, setSheetScheduleDates] = useState([]);
+  const [sheetTaskStatus, setSheetTaskStatus] = useState({ updatedDate: '', quickReport: null, lunch: null });
   const [sheetDebugInfo, setSheetDebugInfo] = useState(null);
   const [showScheduleDebug, setShowScheduleDebug] = useState(false);
   const [broadcastSyncing, setBroadcastSyncing] = useState(false);
@@ -948,6 +985,10 @@ function AttendanceBoard({
   const [broadcastLayoutMode, setBroadcastLayoutMode] = useState('grid');
   const [broadcastActiveDeptTab, setBroadcastActiveDeptTab] = useState('全部');
   const [broadcastDetailModal, setBroadcastDetailModal] = useState(null);
+
+  // 平日定時提醒彈窗狀態（08:15 速報表、12:20 小當家）
+  const [activeReminder, setActiveReminder] = useState(null); // { type: 'quickReport' | 'lunch', isPreview?: boolean } | null
+  const [snoozeUntil, setSnoozeUntil] = useState({ quickReport: 0, lunch: 0 });
 
   // 畫面版面模式：'compact'(早自習點名主畫面) | 'broadcast'(完整無聲廣播＆代調課大屏)
   const [boardView, setBoardView] = useState('compact');
@@ -1127,6 +1168,7 @@ function AttendanceBoard({
       setSheetBroadcasts(bestParsed.broadcasts);
       setSheetScheduleChanges(bestParsed.scheduleChanges);
       setSheetScheduleDates(bestParsed.scheduleDates);
+      setSheetTaskStatus(bestParsed.sheetStatus || { updatedDate: '', quickReport: null, lunch: null });
       setSheetDebugInfo({ ...bestParsed.debugInfo, source: usedSource });
       const t = new Date();
       setBroadcastLastSync(`${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`);
@@ -1157,6 +1199,86 @@ function AttendanceBoard({
   );
 
   const todayRecord = records[selectedDate] || { settled: false, noContactBook: false, students: {} };
+
+  // 今日實際日期之速報表／小當家完成狀態（整合「本系統雲端紀錄」與「學校試算表今日已填偵測」）
+  const realTodayStr = getTodayStr();
+  const realTodayRecord = records[realTodayStr] || { settled: false, noContactBook: false, students: {} };
+  const isSheetStatusForToday =
+    sheetTaskStatus.updatedDate === realTodayStr ||
+    (!sheetTaskStatus.updatedDate && sheetScheduleDates.includes(realTodayStr));
+  const isTodayQuickReportDone = Boolean(
+    realTodayRecord.quickReportSubmittedAt ||
+    (isSheetStatusForToday && sheetTaskStatus.quickReport === 'done')
+  );
+  const isTodayLunchDone = Boolean(
+    realTodayRecord.lunchFormDoneAt ||
+    (isSheetStatusForToday && sheetTaskStatus.lunch === 'done')
+  );
+
+  // 標記當日速報表或小當家已完成並同步雲端（大屏與電腦共用狀態）
+  const handleMarkDailyTaskDone = (type, targetDate = getTodayStr()) => {
+    const fieldName = type === 'quickReport' ? 'quickReportSubmittedAt' : 'lunchFormDoneAt';
+    const d = new Date();
+    const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const prevRec = records[targetDate] || { settled: false, noContactBook: false, students: {} };
+    onUpdateAttendance({
+      ...attendanceData,
+      records: {
+        ...records,
+        [targetDate]: {
+          ...prevRec,
+          [fieldName]: hm
+        }
+      }
+    });
+  };
+
+  const handleSnoozeReminder = (type, minutes = 10) => {
+    setSnoozeUntil(prev => ({ ...prev, [type]: Date.now() + minutes * 60 * 1000 }));
+    setActiveReminder(null);
+  };
+
+  // 平日定時檢查：08:15～09:00 提醒送出速報表；12:20～13:00 提醒填寫小當家
+  useEffect(() => {
+    const checkReminders = () => {
+      if (activeReminder?.isPreview) return;
+      const cur = new Date();
+      const day = cur.getDay(); // 0=日, 6=六
+      if (day === 0 || day === 6) {
+        if (activeReminder) setActiveReminder(null);
+        return;
+      }
+
+      const nowMs = cur.getTime();
+      const mins = cur.getHours() * 60 + cur.getMinutes();
+      const inQuickReportWindow = mins >= 8 * 60 + 15 && mins <= 9 * 60;
+      const inLunchWindow = mins >= 12 * 60 + 20 && mins <= 13 * 60;
+
+      if (activeReminder?.type === 'quickReport' && (isTodayQuickReportDone || !inQuickReportWindow)) {
+        setActiveReminder(null);
+        return;
+      }
+      if (activeReminder?.type === 'lunch' && (isTodayLunchDone || !inLunchWindow)) {
+        setActiveReminder(null);
+        return;
+      }
+
+      if (!activeReminder) {
+        if (inQuickReportWindow && !isTodayQuickReportDone && nowMs >= snoozeUntil.quickReport) {
+          setActiveReminder({ type: 'quickReport', isPreview: false });
+          return;
+        }
+        if (inLunchWindow && !isTodayLunchDone && nowMs >= snoozeUntil.lunch) {
+          setActiveReminder({ type: 'lunch', isPreview: false });
+          return;
+        }
+      }
+    };
+
+    checkReminders();
+    const timer = setInterval(checkReminders, 15000);
+    return () => clearInterval(timer);
+  }, [isTodayQuickReportDone, isTodayLunchDone, snoozeUntil, activeReminder]);
 
   const studentMap = useMemo(() => {
     const map = {};
@@ -1778,6 +1900,8 @@ function AttendanceBoard({
 
       await fetch(REPORT_FORM_URL, { method: 'POST', mode: 'no-cors', body: formData });
       setReportStatus('done');
+      // 同步寫入雲端「今日已送出速報表」時間，08:15 提醒即不再重複跳窗
+      handleMarkDailyTaskDone('quickReport', selectedDate);
 
       // 若勾選同時透過本班 LINE 官方帳號通知尚未到校家長
       if (notifyLineOnSpeedReport && lineConfig?.gasUrl && lateNotArrivedList.length > 0) {
@@ -2593,17 +2717,20 @@ function AttendanceBoard({
                   href={LUNCH_FORM_URL}
                   target="_blank"
                   rel="noopener noreferrer"
-                  title="開啟午餐「小當家」填寫表單"
-                  className="px-3 py-1.5 rounded-xl bg-[#D98A4E] hover:bg-[#C2763D] text-white font-black text-xs flex items-center gap-1 shadow-sm transition"
+                  title={isTodayLunchDone ? `今日小當家已完成${realTodayRecord.lunchFormDoneAt ? `（${realTodayRecord.lunchFormDoneAt}）` : '（試算表已填）'}` : '開啟午餐「小當家」填寫表單'}
+                  className={`px-3 py-1.5 rounded-xl text-white font-black text-xs flex items-center gap-1 shadow-sm transition ${
+                    isTodayLunchDone ? 'bg-[#738A75] hover:bg-[#5F7561]' : 'bg-[#D98A4E] hover:bg-[#C2763D]'
+                  }`}
                 >
-                  🍱 小當家
+                  {isTodayLunchDone ? '✓ 小當家' : '🍱 小當家'}
                 </a>
                 <button
                   onClick={handleSubmitSpeedReport}
                   disabled={reportStatus === 'sending'}
+                  title={isTodayQuickReportDone ? `今日速報表已送出${realTodayRecord.quickReportSubmittedAt ? `（${realTodayRecord.quickReportSubmittedAt}）` : '（試算表已填）'}` : '一鍵送出今日出缺勤速報表'}
                   className={`px-3 py-1.5 rounded-xl font-black text-xs flex items-center gap-1 shadow-sm transition text-white ${
-                    reportStatus === 'done'
-                      ? 'bg-[#738A75]'
+                    reportStatus === 'done' || (reportStatus === 'idle' && isTodayQuickReportDone && selectedDate === realTodayStr)
+                      ? 'bg-[#738A75] hover:bg-[#5F7561]'
                       : reportStatus === 'error'
                       ? 'bg-[#D9534F]'
                       : reportStatus === 'sending'
@@ -2614,7 +2741,7 @@ function AttendanceBoard({
                   {reportStatus === 'sending' && '⏳ 送出中...'}
                   {reportStatus === 'done' && '✓ 已送出速報表'}
                   {reportStatus === 'error' && '⚠️ 送出失敗'}
-                  {reportStatus === 'idle' && '📤 速報表'}
+                  {reportStatus === 'idle' && (isTodayQuickReportDone && selectedDate === realTodayStr ? '✓ 速報表已填' : '📤 速報表')}
                 </button>
                 <button
                   onClick={() => setShowDrawModal(true)}
@@ -2682,9 +2809,10 @@ function AttendanceBoard({
                   <button
                     onClick={handleSubmitSpeedReport}
                     disabled={reportStatus === 'sending'}
+                    title={isTodayQuickReportDone ? `今日速報表已送出${realTodayRecord.quickReportSubmittedAt ? `（${realTodayRecord.quickReportSubmittedAt}）` : '（試算表已填）'}` : '一鍵送出今日出缺勤速報表'}
                     className={`px-3 py-1.5 rounded-xl font-black text-xs flex items-center gap-1 shadow-sm transition text-white ${
-                      reportStatus === 'done'
-                        ? 'bg-[#738A75]'
+                      reportStatus === 'done' || (reportStatus === 'idle' && isTodayQuickReportDone && selectedDate === realTodayStr)
+                        ? 'bg-[#738A75] hover:bg-[#5F7561]'
                         : reportStatus === 'error'
                         ? 'bg-[#D9534F]'
                         : reportStatus === 'sending'
@@ -2695,15 +2823,18 @@ function AttendanceBoard({
                     {reportStatus === 'sending' && '⏳ 送出中...'}
                     {reportStatus === 'done' && '✓ 已送出'}
                     {reportStatus === 'error' && '⚠️ 重試'}
-                    {reportStatus === 'idle' && '📤 速報表'}
+                    {reportStatus === 'idle' && (isTodayQuickReportDone && selectedDate === realTodayStr ? '✓ 速報表已填' : '📤 速報表')}
                   </button>
                   <a
                     href={LUNCH_FORM_URL}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="px-3 py-1.5 rounded-xl bg-[#D98A4E] hover:bg-[#C2763D] text-white font-black text-xs flex items-center gap-1 shadow-sm transition"
+                    title={isTodayLunchDone ? `今日小當家已完成${realTodayRecord.lunchFormDoneAt ? `（${realTodayRecord.lunchFormDoneAt}）` : '（試算表已填）'}` : '開啟午餐「小當家」填寫表單'}
+                    className={`px-3 py-1.5 rounded-xl text-white font-black text-xs flex items-center gap-1 shadow-sm transition ${
+                      isTodayLunchDone ? 'bg-[#738A75] hover:bg-[#5F7561]' : 'bg-[#D98A4E] hover:bg-[#C2763D]'
+                    }`}
                   >
-                    🍱 小當家
+                    {isTodayLunchDone ? '✓ 小當家' : '🍱 小當家'}
                   </a>
                   {!todayRecord.settled ? (
                     <button onClick={handleSettleDay} className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-black text-xs flex items-center gap-1 shadow-sm transition">
@@ -2743,6 +2874,14 @@ function AttendanceBoard({
                   )}
                 </div>
                 <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveReminder({ type: 'quickReport', isPreview: true })}
+                    title="預覽 08:15 速報表與 12:20 小當家定時提醒彈窗"
+                    className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold flex items-center gap-1"
+                  >
+                    <Bell className="w-3.5 h-3.5" /> 預覽提醒
+                  </button>
                   <button onClick={handleExportCSV} className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold flex items-center gap-1">
                     <Download className="w-3.5 h-3.5" /> 匯出 CSV
                   </button>
@@ -3946,6 +4085,125 @@ function AttendanceBoard({
           </div>
         </div>
       )}
+
+      {/* 🔔 平日 08:15 速報表 ＆ 12:20 小當家 定時提醒彈窗 */}
+      {activeReminder && (() => {
+        const isQuick = activeReminder.type === 'quickReport';
+        const isPreview = Boolean(activeReminder.isPreview);
+        const currentDone = isQuick ? isTodayQuickReportDone : isTodayLunchDone;
+        return (
+          <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-[85] flex items-center justify-center p-4">
+            <div className={`bg-white rounded-3xl overflow-hidden w-full max-w-md shadow-2xl border-2 ${isQuick ? 'border-[#99A8B5]' : 'border-[#E0B973]'}`}>
+              <div className={`px-6 py-4 text-white flex items-start justify-between gap-3 ${isQuick ? 'bg-[#5B7C99]' : 'bg-[#C89648]'}`}>
+                <div>
+                  <div className="text-[11px] font-bold opacity-90 flex items-center gap-1.5">
+                    <span>{isQuick ? '⏰ 平日 08:15 班務提醒' : '🍱 平日 12:20 午餐提醒'}</span>
+                    {isPreview && <span className="px-1.5 py-0.5 rounded bg-black/20 text-[10px]">預覽模式</span>}
+                  </div>
+                  <h3 className="text-xl font-black mt-0.5">
+                    {isQuick ? '📤 記得送出今日速報表' : '🍱 記得填寫小當家表單'}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => isPreview ? setActiveReminder(null) : handleSnoozeReminder(activeReminder.type, 10)}
+                  className="p-1 rounded-lg bg-white/15 hover:bg-white/25 text-white"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className={`p-6 space-y-4 ${isQuick ? 'bg-[#F5F8FB]' : 'bg-[#FDFBF4]'}`}>
+                {isPreview && (
+                  <div className="grid grid-cols-2 gap-1.5 bg-white/80 p-1 rounded-2xl border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setActiveReminder({ type: 'quickReport', isPreview: true })}
+                      className={`py-1.5 rounded-xl text-xs font-black transition ${isQuick ? 'bg-[#5B7C99] text-white shadow-sm' : 'text-slate-500 hover:bg-slate-100'}`}
+                    >
+                      08:15 速報表
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveReminder({ type: 'lunch', isPreview: true })}
+                      className={`py-1.5 rounded-xl text-xs font-black transition ${!isQuick ? 'bg-[#C89648] text-white shadow-sm' : 'text-slate-500 hover:bg-slate-100'}`}
+                    >
+                      12:20 小當家
+                    </button>
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <p className="text-sm font-bold text-slate-700 leading-relaxed">
+                    {isQuick
+                      ? `目前尚未偵測到【${classTitle}】今日（${realTodayStr}）的速報表送出紀錄。您可以直接點下方一鍵送出；若已在學校 Google 表單填過，請按「我已經填過了」。`
+                      : `午餐時間到了！提醒您填寫【${classTitle}】今日（${realTodayStr}）的「小當家」表單。完成後點選「今天已完成」，教室大屏與您的電腦都會同步不再提醒。`}
+                  </p>
+                  <div className={`text-xs font-black px-3 py-2 rounded-xl border ${currentDone ? 'bg-[#EEF2EE] border-[#CCD2CC] text-[#4F6151]' : 'bg-white border-slate-200 text-slate-500'}`}>
+                    {isQuick ? (
+                      isTodayQuickReportDone
+                        ? `✅ 今日速報表狀態：已完成${realTodayRecord.quickReportSubmittedAt ? `（${realTodayRecord.quickReportSubmittedAt}）` : '（已由學校試算表偵測為已填）'}`
+                        : '⏳ 今日速報表狀態：尚未偵測到填寫紀錄'
+                    ) : (
+                      isTodayLunchDone
+                        ? `✅ 今日小當家狀態：已完成${realTodayRecord.lunchFormDoneAt ? `（${realTodayRecord.lunchFormDoneAt}）` : '（已由學校試算表偵測為已填）'}`
+                        : '⏳ 今日小當家狀態：尚未偵測到填寫紀錄'
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isQuick) {
+                        if (selectedDate !== realTodayStr) setSelectedDate(realTodayStr);
+                        handleSnoozeReminder('quickReport', 2);
+                        handleSubmitSpeedReport();
+                      } else {
+                        window.open(LUNCH_FORM_URL, '_blank', 'noopener,noreferrer');
+                        handleSnoozeReminder('lunch', 5);
+                        showToast('🍱 已開啟小當家表單，填完後可按「今天已完成」');
+                      }
+                    }}
+                    className={`w-full py-3 rounded-2xl text-white font-black text-sm shadow-sm transition hover:opacity-95 ${isQuick ? 'bg-[#5B7C99]' : 'bg-[#C89648]'}`}
+                  >
+                    {isQuick ? '📤 立即前往送出速報表' : '🍱 前往填寫小當家表單'}
+                  </button>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleMarkDailyTaskDone(activeReminder.type, realTodayStr);
+                        setActiveReminder(null);
+                        showToast(isQuick ? '✅ 已標記今日速報表完成，今天不再提醒' : '✅ 已標記今日小當家完成，今天不再提醒');
+                      }}
+                      className="py-2.5 rounded-xl bg-white hover:bg-emerald-50 border border-slate-300 text-slate-700 font-black text-xs transition"
+                    >
+                      {isQuick ? '✅ 我已經填過了' : '✅ 今天已完成'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isPreview) {
+                          setActiveReminder(null);
+                        } else {
+                          handleSnoozeReminder(activeReminder.type, 10);
+                          showToast('⏰ 將於 10 分鐘後再次提醒');
+                        }
+                      }}
+                      className="py-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-500 font-bold text-xs transition"
+                    >
+                      {isPreview ? '關閉預覽' : '⏰ 10 分鐘後提醒'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
