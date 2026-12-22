@@ -1049,8 +1049,10 @@ function AttendanceBoard({
 
   const handleCopyLineSummaryText = async () => {
     const lines = [
-      `【${classTitle} ${selectedDate} 早自習到校通知】`,
-      ...lateNotArrivedList.map(s => `• ${s.number}號 ${s.name}：目前尚未到校（遲到中），請家長協助確認。`)
+      `【${classTitle} ${selectedDate} 早自習關心通知】`,
+      ...lateNotArrivedList.map(
+        s => `• ${s.number}號 ${s.name}：爸爸/媽媽早安，想跟您確認一下～目前孩子還沒進到教室，再麻煩爸爸/媽媽協助確認動向與安全，謝謝您！`
+      )
     ];
     const txt = lines.join('\n');
     try {
@@ -1200,7 +1202,7 @@ function AttendanceBoard({
 
   const todayRecord = records[selectedDate] || { settled: false, noContactBook: false, students: {} };
 
-  // 今日實際日期之速報表／小當家完成狀態（整合「本系統雲端紀錄」與「學校試算表今日已填偵測」）
+  // 今日實際日期之速報表／小當家完成狀態（供 08:15、12:20 自動跳窗提醒使用）
   const realTodayStr = getTodayStr();
   const realTodayRecord = records[realTodayStr] || { settled: false, noContactBook: false, students: {} };
   const isSheetStatusForToday =
@@ -1214,6 +1216,53 @@ function AttendanceBoard({
     realTodayRecord.lunchFormDoneAt ||
     (isSheetStatusForToday && sheetTaskStatus.lunch === 'done')
   );
+
+  // 目前所選日期（selectedDate）獨立對應的速報表／小當家完成狀態（切回昨天如 12/22 時會顯示 12/22 的真實紀錄）
+  const isSheetStatusForSelectedDate =
+    sheetTaskStatus.updatedDate === selectedDate ||
+    (!sheetTaskStatus.updatedDate && selectedDate === realTodayStr && sheetScheduleDates.includes(realTodayStr));
+  const isSelectedQuickReportDone = Boolean(
+    todayRecord.quickReportSubmittedAt ||
+    (isSheetStatusForSelectedDate && sheetTaskStatus.quickReport === 'done')
+  );
+  const isSelectedLunchDone = Boolean(
+    todayRecord.lunchFormDoneAt ||
+    (isSheetStatusForSelectedDate && sheetTaskStatus.lunch === 'done')
+  );
+
+  // 切換日期時重設速報表按鈕的暫時送出狀態，避免前一天送出提示殘留
+  useEffect(() => {
+    setReportStatus('idle');
+  }, [selectedDate]);
+
+  // 若學校試算表明確標示某日期的「速報表／小當家」已填，自動同步寫入該日期雲端紀錄，日後回看該日也查得到
+  const syncedSheetDate = sheetTaskStatus.updatedDate;
+  const syncedDateQuickReportAt = syncedSheetDate ? records[syncedSheetDate]?.quickReportSubmittedAt : '';
+  const syncedDateLunchAt = syncedSheetDate ? records[syncedSheetDate]?.lunchFormDoneAt : '';
+  useEffect(() => {
+    if (!syncedSheetDate) return;
+    const needQuick = sheetTaskStatus.quickReport === 'done' && !syncedDateQuickReportAt;
+    const needLunch = sheetTaskStatus.lunch === 'done' && !syncedDateLunchAt;
+    if (!needQuick && !needLunch) return;
+    onUpdateAttendance(prev => {
+      const prevRecords = prev?.records || {};
+      const prevRec = prevRecords[syncedSheetDate] || { settled: false, noContactBook: false, students: {} };
+      const stillNeedQuick = sheetTaskStatus.quickReport === 'done' && !prevRec.quickReportSubmittedAt;
+      const stillNeedLunch = sheetTaskStatus.lunch === 'done' && !prevRec.lunchFormDoneAt;
+      if (!stillNeedQuick && !stillNeedLunch) return prev;
+      return {
+        ...prev,
+        records: {
+          ...prevRecords,
+          [syncedSheetDate]: {
+            ...prevRec,
+            ...(stillNeedQuick ? { quickReportSubmittedAt: '試算表已填' } : {}),
+            ...(stillNeedLunch ? { lunchFormDoneAt: '試算表已填' } : {})
+          }
+        }
+      };
+    });
+  }, [syncedSheetDate, sheetTaskStatus.quickReport, sheetTaskStatus.lunch, syncedDateQuickReportAt, syncedDateLunchAt]);
 
   // 標記當日速報表或小當家已完成並同步雲端（大屏與電腦共用狀態）
   const handleMarkDailyTaskDone = (type, targetDate = getTodayStr()) => {
@@ -2717,19 +2766,19 @@ function AttendanceBoard({
                   href={LUNCH_FORM_URL}
                   target="_blank"
                   rel="noopener noreferrer"
-                  title={isTodayLunchDone ? `今日小當家已完成${realTodayRecord.lunchFormDoneAt ? `（${realTodayRecord.lunchFormDoneAt}）` : '（試算表已填）'}` : '開啟午餐「小當家」填寫表單'}
+                  title={isSelectedLunchDone ? `${selectedDate} 小當家已完成${todayRecord.lunchFormDoneAt ? `（${todayRecord.lunchFormDoneAt}）` : '（試算表已填）'}` : `開啟 ${selectedDate} 午餐「小當家」填寫表單`}
                   className={`px-3 py-1.5 rounded-xl text-white font-black text-xs flex items-center gap-1 shadow-sm transition ${
-                    isTodayLunchDone ? 'bg-[#738A75] hover:bg-[#5F7561]' : 'bg-[#D98A4E] hover:bg-[#C2763D]'
+                    isSelectedLunchDone ? 'bg-[#738A75] hover:bg-[#5F7561]' : 'bg-[#D98A4E] hover:bg-[#C2763D]'
                   }`}
                 >
-                  {isTodayLunchDone ? '✓ 小當家' : '🍱 小當家'}
+                  {isSelectedLunchDone ? '✓ 小當家' : '🍱 小當家'}
                 </a>
                 <button
                   onClick={handleSubmitSpeedReport}
                   disabled={reportStatus === 'sending'}
-                  title={isTodayQuickReportDone ? `今日速報表已送出${realTodayRecord.quickReportSubmittedAt ? `（${realTodayRecord.quickReportSubmittedAt}）` : '（試算表已填）'}` : '一鍵送出今日出缺勤速報表'}
+                  title={isSelectedQuickReportDone ? `${selectedDate} 速報表已送出${todayRecord.quickReportSubmittedAt ? `（${todayRecord.quickReportSubmittedAt}）` : '（試算表已填）'}` : `一鍵送出 ${selectedDate} 出缺勤速報表`}
                   className={`px-3 py-1.5 rounded-xl font-black text-xs flex items-center gap-1 shadow-sm transition text-white ${
-                    reportStatus === 'done' || (reportStatus === 'idle' && isTodayQuickReportDone && selectedDate === realTodayStr)
+                    reportStatus === 'done' || (reportStatus === 'idle' && isSelectedQuickReportDone)
                       ? 'bg-[#738A75] hover:bg-[#5F7561]'
                       : reportStatus === 'error'
                       ? 'bg-[#D9534F]'
@@ -2741,7 +2790,7 @@ function AttendanceBoard({
                   {reportStatus === 'sending' && '⏳ 送出中...'}
                   {reportStatus === 'done' && '✓ 已送出速報表'}
                   {reportStatus === 'error' && '⚠️ 送出失敗'}
-                  {reportStatus === 'idle' && (isTodayQuickReportDone && selectedDate === realTodayStr ? '✓ 速報表已填' : '📤 速報表')}
+                  {reportStatus === 'idle' && (isSelectedQuickReportDone ? '✓ 速報表已填' : '📤 速報表')}
                 </button>
                 <button
                   onClick={() => setShowDrawModal(true)}
@@ -2809,9 +2858,9 @@ function AttendanceBoard({
                   <button
                     onClick={handleSubmitSpeedReport}
                     disabled={reportStatus === 'sending'}
-                    title={isTodayQuickReportDone ? `今日速報表已送出${realTodayRecord.quickReportSubmittedAt ? `（${realTodayRecord.quickReportSubmittedAt}）` : '（試算表已填）'}` : '一鍵送出今日出缺勤速報表'}
+                    title={isSelectedQuickReportDone ? `${selectedDate} 速報表已送出${todayRecord.quickReportSubmittedAt ? `（${todayRecord.quickReportSubmittedAt}）` : '（試算表已填）'}` : `一鍵送出 ${selectedDate} 出缺勤速報表`}
                     className={`px-3 py-1.5 rounded-xl font-black text-xs flex items-center gap-1 shadow-sm transition text-white ${
-                      reportStatus === 'done' || (reportStatus === 'idle' && isTodayQuickReportDone && selectedDate === realTodayStr)
+                      reportStatus === 'done' || (reportStatus === 'idle' && isSelectedQuickReportDone)
                         ? 'bg-[#738A75] hover:bg-[#5F7561]'
                         : reportStatus === 'error'
                         ? 'bg-[#D9534F]'
@@ -2823,18 +2872,18 @@ function AttendanceBoard({
                     {reportStatus === 'sending' && '⏳ 送出中...'}
                     {reportStatus === 'done' && '✓ 已送出'}
                     {reportStatus === 'error' && '⚠️ 重試'}
-                    {reportStatus === 'idle' && (isTodayQuickReportDone && selectedDate === realTodayStr ? '✓ 速報表已填' : '📤 速報表')}
+                    {reportStatus === 'idle' && (isSelectedQuickReportDone ? '✓ 速報表已填' : '📤 速報表')}
                   </button>
                   <a
                     href={LUNCH_FORM_URL}
                     target="_blank"
                     rel="noopener noreferrer"
-                    title={isTodayLunchDone ? `今日小當家已完成${realTodayRecord.lunchFormDoneAt ? `（${realTodayRecord.lunchFormDoneAt}）` : '（試算表已填）'}` : '開啟午餐「小當家」填寫表單'}
+                    title={isSelectedLunchDone ? `${selectedDate} 小當家已完成${todayRecord.lunchFormDoneAt ? `（${todayRecord.lunchFormDoneAt}）` : '（試算表已填）'}` : `開啟 ${selectedDate} 午餐「小當家」填寫表單`}
                     className={`px-3 py-1.5 rounded-xl text-white font-black text-xs flex items-center gap-1 shadow-sm transition ${
-                      isTodayLunchDone ? 'bg-[#738A75] hover:bg-[#5F7561]' : 'bg-[#D98A4E] hover:bg-[#C2763D]'
+                      isSelectedLunchDone ? 'bg-[#738A75] hover:bg-[#5F7561]' : 'bg-[#D98A4E] hover:bg-[#C2763D]'
                     }`}
                   >
-                    {isTodayLunchDone ? '✓ 小當家' : '🍱 小當家'}
+                    {isSelectedLunchDone ? '✓ 小當家' : '🍱 小當家'}
                   </a>
                   {!todayRecord.settled ? (
                     <button onClick={handleSettleDay} className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-black text-xs flex items-center gap-1 shadow-sm transition">
@@ -4433,6 +4482,8 @@ function AttendanceAdminReport({
           dateKey,
           settled: !!dayRec?.settled,
           noContactBook: !!dayRec?.noContactBook,
+          quickReportSubmittedAt: dayRec?.quickReportSubmittedAt || '',
+          lunchFormDoneAt: dayRec?.lunchFormDoneAt || '',
           lates,
           leaves,
           truants,
@@ -4848,6 +4899,12 @@ function AttendanceAdminReport({
                     {day.noContactBook && (
                       <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-[#EEF2EE] text-[#4F6151]">🌿 免收聯絡簿</span>
                     )}
+                    <span className={`px-2 py-0.5 rounded-full text-[11px] font-black ${day.quickReportSubmittedAt ? 'bg-[#DCE7F0] text-[#3F5364]' : 'bg-slate-200/80 text-slate-500'}`}>
+                      {day.quickReportSubmittedAt ? `📤 速報表已填 (${day.quickReportSubmittedAt})` : '📤 速報表未填'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded-full text-[11px] font-black ${day.lunchFormDoneAt ? 'bg-[#EEF2EE] text-[#4F6151]' : 'bg-slate-200/80 text-slate-500'}`}>
+                      {day.lunchFormDoneAt ? `🍱 小當家已填 (${day.lunchFormDoneAt})` : '🍱 小當家未填'}
+                    </span>
                     {day.memoText && (
                       <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-[#F5ECEC] text-[#835555]">📢 已留備忘錄</span>
                     )}
