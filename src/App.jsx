@@ -1853,7 +1853,7 @@ function AttendanceBoard({
         return { student: s, shields, usedToday };
       })
       .filter(item => item.shields > 0 || item.usedToday > 0)
-      .sort((a, b) => (b.shields - a.shields) || (b.usedToday - a.usedToday) || (Number(a.student.number) - Number(b.student.number)));
+      .sort((a, b) => Number(a.student.number) - Number(b.student.number));
   }, [students, stats, todayRecord]);
 
   const todayContactUnsubmittedCount = todayUnsubmittedContactList.length;
@@ -4185,7 +4185,7 @@ function AttendanceAdminReport({
   }, [records, students, dailyMemos, attendanceData?.teacherMemo, todayStr]);
 
   const weeklyAlertList = studentSummaries.filter(s => s.weekLate >= 3).sort((a, b) => b.weekLate - a.weekLate);
-  const shieldHoldersList = studentSummaries.filter(s => s.shields > 0).sort((a, b) => b.shields - a.shields);
+  const shieldHoldersList = studentSummaries.filter(s => s.shields > 0).sort((a, b) => Number(a.number) - Number(b.number));
   const totalWeekLates = studentSummaries.reduce((acc, s) => acc + s.weekLate, 0);
   const totalShieldHolders = shieldHoldersList.length;
 
