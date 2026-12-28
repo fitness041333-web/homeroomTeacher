@@ -1027,6 +1027,17 @@ function AttendanceBoard({
   const [customMissingFooter, setCustomMissingFooter] = useState('再麻煩爸爸/媽媽協助提醒孩子於明日補交，感謝您的配合！');
   const [showBoundListInLineModal, setShowBoundListInLineModal] = useState(false);
 
+  // 從 GAS 試算表同步「實際已綁定 LINE 的家長名單」（避免只看通訊錄欄位誤顯示 0 人）
+  const [gasBoundSyncing, setGasBoundSyncing] = useState(false);
+  const [gasBoundError, setGasBoundError] = useState('');
+  const [gasBoundInfo, setGasBoundInfo] = useState(() => ({
+    numbers: Array.isArray(lineConfig?.boundNumbers)
+      ? lineConfig.boundNumbers.map(Number).filter(n => !Number.isNaN(n))
+      : [],
+    counts: lineConfig?.boundCounts && typeof lineConfig.boundCounts === 'object' ? lineConfig.boundCounts : {},
+    syncedAt: lineConfig?.boundSyncedAt || ''
+  }));
+
   // 簡潔整合版焦點頁籤
   const [focusTab, setFocusTab] = useState('late'); // 'late' | 'contact' | 'collect' | 'shield'
   const [isFocusPanelCollapsed, setIsFocusPanelCollapsed] = useState(false);
@@ -1034,9 +1045,19 @@ function AttendanceBoard({
   useEffect(() => {
     setLineDraftUrl(lineConfig?.gasUrl || '');
     setLineDraftAutoArrive(lineConfig?.autoNotifyOnArrive !== false);
-  }, [lineConfig]);
+  }, [lineConfig?.gasUrl, lineConfig?.autoNotifyOnArrive]);
 
-  // 操作復原堆疊（支援連續恢復上一動，最多保留 15 步）
+  useEffect(() => {
+    setGasBoundInfo({
+      numbers: Array.isArray(lineConfig?.boundNumbers)
+        ? lineConfig.boundNumbers.map(Number).filter(n => !Number.isNaN(n))
+        : [],
+      counts: lineConfig?.boundCounts && typeof lineConfig.boundCounts === 'object' ? lineConfig.boundCounts : {},
+      syncedAt: lineConfig?.boundSyncedAt || ''
+    });
+  }, [lineConfig?.boundNumbers, lineConfig?.boundCounts, lineConfig?.boundSyncedAt]);
+
+  // 操作復原堆疊（支援聯絡簿、收件追蹤、歸檔與點名操作連續恢復上一動，最多保留 15 步）
   const [undoStack, setUndoStack] = useState([]);
 
   const pushUndo = (label) => {
@@ -1058,6 +1079,7 @@ function AttendanceBoard({
     setSelectedMissingColIds([]);
     setIncludeMissingContactInLine(false);
     setSelectedMissingStudentNums([]);
+    setGasBoundError('');
   }, [classTitle]);
 
   useEffect(() => {
@@ -1147,11 +1169,19 @@ function AttendanceBoard({
   const handleSaveLineConfig = (e) => {
     e.preventDefault();
     if (!onUpdateLineConfig) return;
+    const nextUrl = lineDraftUrl.trim();
+    const isSameUrl = nextUrl && nextUrl === (lineConfig?.gasUrl || '').trim();
     onUpdateLineConfig({
-      gasUrl: lineDraftUrl.trim(),
-      autoNotifyOnArrive: !!lineDraftAutoArrive
+      ...(isSameUrl ? lineConfig : {}),
+      gasUrl: nextUrl,
+      autoNotifyOnArrive: !!lineDraftAutoArrive,
+      ...(isSameUrl ? {} : { boundNumbers: [], boundCounts: {}, boundSyncedAt: '' })
     });
-    showToast(lineDraftUrl.trim() ? `✅ 已儲存【${classTitle}】專屬 LINE 官方帳號設定！` : '🗑️ 已清除本班 LINE 串接網址');
+    if (!isSameUrl) {
+      setGasBoundInfo({ numbers: [], counts: {}, syncedAt: '' });
+      setGasBoundError('');
+    }
+    showToast(nextUrl ? `✅ 已儲存【${classTitle}】專屬 LINE 官方帳號設定！` : '🗑️ 已清除本班 LINE 串接網址');
     setLineModalTab('notify');
   };
 
@@ -2225,16 +2255,28 @@ function AttendanceBoard({
 
   const todayContactUnsubmittedCount = todayUnsubmittedContactList.length;
 
-  // 統計通訊錄內已填寫「家長 LINE User ID」的名單（若由 GAS 試算表對應座號管理可留空）
+  // 整合「通訊錄內填寫的 LINE ID」與「從 GAS 試算表同步回來的已綁定座號」
   const boundParentStats = useMemo(() => {
-    const boundStudents = students.filter(s => Boolean((s.parentLineId || '').trim()));
-    const unboundStudents = students.filter(s => !Boolean((s.parentLineId || '').trim()));
+    const gasSet = new Set(ensureArray(gasBoundInfo.numbers).map(Number));
+    const boundStudents = students.filter(s => {
+      const hasLocal = Boolean((s.parentLineId || '').trim());
+      const hasGas = gasSet.has(Number(s.number));
+      return hasLocal || hasGas;
+    });
+    const unboundStudents = students.filter(s => {
+      const hasLocal = Boolean((s.parentLineId || '').trim());
+      const hasGas = gasSet.has(Number(s.number));
+      return !(hasLocal || hasGas);
+    });
     return {
       boundStudents,
       unboundStudents,
-      hasAnyLocalBinding: boundStudents.length > 0
+      gasSet,
+      localCount: students.filter(s => Boolean((s.parentLineId || '').trim())).length,
+      gasCount: gasSet.size,
+      hasAnyBindingInfo: boundStudents.length > 0
     };
-  }, [students]);
+  }, [students, gasBoundInfo.numbers]);
 
   // 計算尚有缺交的收件項目數（供 LINE 通知彈窗分頁徽章顯示）
   const incompleteMissingItemCount = useMemo(() => {
@@ -2273,28 +2315,35 @@ function AttendanceBoard({
       });
 
       if (items.length > 0) {
+        const hasLocal = Boolean((student.parentLineId || '').trim());
+        const hasGas = boundParentStats.gasSet.has(Number(student.number));
         list.push({
           student,
           key,
           items,
-          isBound: Boolean((student.parentLineId || '').trim())
+          isBound: hasLocal || hasGas
         });
       }
     });
 
     return list.sort((a, b) => Number(a.student.number) - Number(b.student.number));
-  }, [students, activeCollections, selectedMissingColIds, includeMissingContactInLine, todayRecord]);
+  }, [students, activeCollections, selectedMissingColIds, includeMissingContactInLine, todayRecord, boundParentStats.gasSet]);
 
   const selectedMissingEntries = useMemo(
     () => missingByStudentList.filter(entry => selectedMissingStudentNums.includes(entry.student.number)),
     [missingByStudentList, selectedMissingStudentNums]
   );
 
-  // 依目前選中的項目計算預設要勾選的學生（若本班有填寫 parentLineId 則預設只勾已綁定者）
-  const computeDefaultSelectedMissingNums = (colIds, includeContact) => {
+  // 依目前選中的項目計算預設要勾選的學生（若已取得任何綁定名單，預設只勾已綁定者）
+  const computeDefaultSelectedMissingNums = (colIds, includeContact, overrideGasNums = null) => {
     const colIdSet = new Set(colIds);
     const pickedCols = activeCollections.filter(c => colIdSet.has(c.id));
-    const hasAnyLocal = students.some(s => Boolean((s.parentLineId || '').trim()));
+    const effectiveGasSet = new Set(
+      ensureArray(overrideGasNums !== null ? overrideGasNums : gasBoundInfo.numbers).map(Number)
+    );
+    const hasAnyBound = students.some(
+      s => Boolean((s.parentLineId || '').trim()) || effectiveGasSet.has(Number(s.number))
+    );
     const nums = [];
 
     students.forEach(s => {
@@ -2313,12 +2362,133 @@ function AttendanceBoard({
       if (!hasMissing) {
         hasMissing = pickedCols.some(col => !new Set(ensureArray(col.submitted).map(String)).has(key));
       }
-      if (hasMissing && (!hasAnyLocal || Boolean((s.parentLineId || '').trim()))) {
+      const isBound = Boolean((s.parentLineId || '').trim()) || effectiveGasSet.has(Number(s.number));
+      if (hasMissing && (!hasAnyBound || isBound)) {
         nums.push(s.number);
       }
     });
     return nums;
   };
+
+  // 向本班 GAS Web App 查詢已綁定家長座號清單（doGet），並快取至本班 lineConfig
+  const syncBoundParentsFromGas = async (silent = false) => {
+    const gasUrl = (lineConfig?.gasUrl || '').trim();
+    if (!gasUrl) {
+      if (!silent) showToast('⚠️ 本班尚未設定 GAS 網址，請先到「本班設定」貼上網址');
+      return null;
+    }
+    setGasBoundSyncing(true);
+    setGasBoundError('');
+    try {
+      const sep = gasUrl.includes('?') ? '&' : '?';
+      const url = `${gasUrl}${sep}action=getBoundList&classTitle=${encodeURIComponent(classTitle)}&_t=${Date.now()}`;
+      const resp = await fetch(url, { method: 'GET', redirect: 'follow', cache: 'no-store' });
+      const text = await resp.text();
+      if (!text || text.trim().startsWith('<!DOCTYPE') || text.trim().startsWith('<html')) {
+        const isMissingDoGet = /doGet/i.test(text);
+        const msg = isMissingDoGet
+          ? '您的 GAS 尚未加上 doGet 查詢函式（或尚未部署「新版本」），請補上後重新部署。'
+          : 'GAS 回傳網頁而非 JSON，請確認部署權限為「所有人」，且已新增 doGet 查詢函式。';
+        setGasBoundError(msg);
+        if (!silent) showToast(`⚠️ ${msg}`);
+        return null;
+      }
+
+      const data = JSON.parse(text);
+      if (data && data.ok === false) {
+        const msg = `GAS 回報錯誤：${data.error || '未知錯誤'}`;
+        setGasBoundError(msg);
+        if (!silent) showToast(`⚠️ ${msg}`);
+        return null;
+      }
+
+      // 彈性相容多種回傳格式
+      const rawArr = Array.isArray(data)
+        ? data
+        : Array.isArray(data?.boundNumbers)
+        ? data.boundNumbers
+        : Array.isArray(data?.boundSeats)
+        ? data.boundSeats
+        : Array.isArray(data?.boundList)
+        ? data.boundList
+        : Array.isArray(data?.boundStudents)
+        ? data.boundStudents
+        : Array.isArray(data?.students)
+        ? data.students
+        : Array.isArray(data?.data)
+        ? data.data
+        : null;
+
+      if (!rawArr) {
+        const msg = 'GAS 有回應 JSON，但缺少 boundNumbers / boundList 陣列，請照指南更新 doGet 回傳格式。';
+        setGasBoundError(msg);
+        if (!silent) showToast(`⚠️ ${msg}`);
+        return null;
+      }
+
+      const countsMap = {};
+      const numSet = new Set();
+      rawArr.forEach(item => {
+        if (item === null || item === undefined || item === '') return;
+        if (typeof item === 'object') {
+          const n = extractNum(item.studentNumber ?? item.seatNumber ?? item.number ?? item.seat ?? item.座號);
+          if (n !== null && n > 0) {
+            numSet.add(n);
+            const c = Number(item.count ?? item.parentCount ?? 1);
+            countsMap[String(n)] = Number.isNaN(c) || c < 1 ? (countsMap[String(n)] || 0) + 1 : c;
+          }
+        } else {
+          const m = String(item).match(/\d+/);
+          const n = m ? Number(m[0]) : null;
+          if (n !== null && n > 0) {
+            numSet.add(n);
+            countsMap[String(n)] = (countsMap[String(n)] || 0) + 1;
+          }
+        }
+      });
+
+      const mergedCounts =
+        data?.boundCounts && typeof data.boundCounts === 'object' ? data.boundCounts : countsMap;
+      const sortedNums = Array.from(numSet).sort((a, b) => a - b);
+      const t = new Date();
+      const syncedAt = `${String(t.getMonth() + 1).padStart(2, '0')}/${String(t.getDate()).padStart(2, '0')} ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+
+      setGasBoundInfo({ numbers: sortedNums, counts: mergedCounts, syncedAt });
+      if (onUpdateLineConfig) {
+        onUpdateLineConfig({
+          ...(lineConfig || {}),
+          gasUrl,
+          boundNumbers: sortedNums,
+          boundCounts: mergedCounts,
+          boundSyncedAt: syncedAt
+        });
+      }
+      if (sortedNums.length > 0 && (selectedMissingColIds.length > 0 || includeMissingContactInLine)) {
+        setSelectedMissingStudentNums(
+          computeDefaultSelectedMissingNums(selectedMissingColIds, includeMissingContactInLine, sortedNums)
+        );
+      }
+      if (!silent) {
+        showToast(`✅ 已從 GAS 同步 ${sortedNums.length} 位已綁定學生名單！`);
+      }
+      return sortedNums;
+    } catch (err) {
+      console.warn('GAS getBoundList error:', err);
+      const msg = `讀取 GAS 綁定名單失敗（${err?.message || '網路或 CORS 錯誤'}），請確認已部署 doGet 並設為「所有人」。`;
+      setGasBoundError(msg);
+      if (!silent) showToast(`⚠️ ${msg}`);
+      return null;
+    } finally {
+      setGasBoundSyncing(false);
+    }
+  };
+
+  // 開啟「缺交催交」分頁時，自動靜默從 GAS 同步一次已綁定名單
+  useEffect(() => {
+    if (showLineModal && lineModalTab === 'missing' && (lineConfig?.gasUrl || '').trim()) {
+      syncBoundParentsFromGas(true);
+    }
+  }, [showLineModal, lineModalTab]);
 
   // 開啟「缺交催交」分頁：可指定單一項目、聯絡簿（'CONTACT'），或不指定（自動全選合併）
   const openLineMissingModal = (preset = 'ALL') => {
@@ -3983,7 +4153,9 @@ function AttendanceBoard({
                   <div className="flex flex-wrap gap-1.5">
                     {!todayRecord.noContactBook && (
                       <label className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-black border cursor-pointer transition ${
-                        includeMissingContactInLine ? 'bg-[#738A75] text-white border-[#738A75]' : 'bg-white text-slate-600 border-slate-300'
+                        includeMissingContactInLine
+                          ? 'bg-[#738A75] text-white border-[#738A75]'
+                          : 'bg-white text-[#4F6151] border-[#CCD2CC] hover:bg-[#EEF2EE]'
                       }`}>
                         <input
                           type="checkbox"
@@ -3991,7 +4163,7 @@ function AttendanceBoard({
                           onChange={handleToggleMissingContact}
                           className="accent-white"
                         />
-                        📓 今日聯絡簿（未交 {todayUnsubmittedContactList.length}）
+                        <span>📓 今日聯絡簿（未交 {todayUnsubmittedContactList.length} 人）</span>
                       </label>
                     )}
                     {activeCollections.map(col => {
@@ -4002,7 +4174,9 @@ function AttendanceBoard({
                         <label
                           key={col.id}
                           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-black border cursor-pointer transition ${
-                            checked ? 'bg-[#5C7488] text-white border-[#5C7488]' : 'bg-white text-slate-600 border-slate-300'
+                            checked
+                              ? 'bg-[#5C7488] text-white border-[#5C7488]'
+                              : 'bg-white text-[#3F5364] border-[#C5D0DA] hover:bg-[#EDF1F4]'
                           }`}
                         >
                           <input
@@ -4011,45 +4185,85 @@ function AttendanceBoard({
                             onChange={() => handleToggleMissingCol(col.id)}
                             className="accent-white"
                           />
-                          📋 {col.title}（缺 {unsubCnt}）
+                          <span>📋 {col.title}（未交 {unsubCnt} 人）</span>
                         </label>
                       );
                     })}
-                    {activeCollections.length === 0 && todayRecord.noContactBook && (
-                      <span className="text-xs font-bold text-slate-400">目前沒有進行中的收件項目。</span>
+                    {todayRecord.noContactBook && activeCollections.length === 0 && (
+                      <span className="text-xs font-bold text-slate-400">
+                        目前沒有進行中的收件項目（今日聯絡簿已設為免收）。
+                      </span>
                     )}
                   </div>
                 </div>
 
-                {/* 2. 已綁定家長名單檢視 */}
-                <div className="bg-[#F4F8FB] border border-[#D4DFE7] rounded-2xl px-3 py-2 space-y-1.5">
+                {/* 2. 已綁定家長名單檢視（整合 GAS 試算表與通訊錄） */}
+                <div className="bg-[#F4F8FB] border border-[#D4DFE7] rounded-2xl px-3 py-2.5 space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-black text-[#3F5364]">
-                    <span>
-                      👤 通訊錄已填 LINE ID：{boundParentStats.boundStudents.length} / {students.length} 人
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowBoundListInLineModal(v => !v)}
-                      className="text-[11px] underline text-[#5C7488]"
-                    >
-                      {showBoundListInLineModal ? '收合名單 ▴' : '查看已綁定家長名單 ▾'}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span>
+                        👤 已綁定 LINE 家長：{boundParentStats.boundStudents.length} / {students.length} 人
+                      </span>
+                      {gasBoundInfo.syncedAt && (
+                        <span className="px-1.5 py-0.5 rounded bg-white border border-[#D4DFE7] text-[10px] font-bold text-slate-500">
+                          GAS {gasBoundInfo.syncedAt} 同步
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={gasBoundSyncing || !(lineConfig?.gasUrl || '').trim()}
+                        onClick={() => syncBoundParentsFromGas(false)}
+                        className="px-2 py-0.5 rounded-lg bg-white hover:bg-[#E8F8EE] border border-[#C5D0DA] text-[11px] font-black text-[#3F5364] hover:text-[#057A35] flex items-center gap-1 disabled:opacity-40 transition"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${gasBoundSyncing ? 'animate-spin' : ''}`} />
+                        {gasBoundSyncing ? '同步中...' : '同步 GAS 名單'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowBoundListInLineModal(v => !v)}
+                        className="text-[11px] underline text-[#5C7488]"
+                      >
+                        {showBoundListInLineModal ? '收合名單 ▴' : '查看名單 ▾'}
+                      </button>
+                    </div>
                   </div>
-                  {!boundParentStats.hasAnyLocalBinding && (
+                  {gasBoundError && (
+                    <p className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-2.5 py-1.5">
+                      ⚠️ {gasBoundError}（不影響送出，若 GAS 的 doPost 已能抓試算表座號，仍可直接勾選送出。）
+                    </p>
+                  )}
+                  {!gasBoundError && !boundParentStats.hasAnyBindingInfo && (
                     <p className="text-[11px] font-bold text-slate-500">
-                      ℹ️ 本班通訊錄尚未填入「家長 LINE User ID」；若您的 GAS 腳本已用試算表對應座號，仍可直接勾選送出。
+                      ℹ️ 尚未從 GAS 抓到綁定名單，也未在通訊錄填入 LINE ID。若家長已在 LINE 官方帳號綁好，請點右側「同步 GAS 名單」（須於 Code.gs 補上 doGet 函式並重新部署新版本）；仍可直接勾選送出。
                     </p>
                   )}
                   {showBoundListInLineModal && (
-                    <div className="flex flex-wrap gap-1 pt-1 border-t border-[#D4DFE7] max-h-24 overflow-y-auto">
+                    <div className="space-y-1.5 pt-1.5 border-t border-[#D4DFE7] max-h-28 overflow-y-auto">
                       {boundParentStats.boundStudents.length === 0 ? (
-                        <span className="text-[11px] font-bold text-slate-400">通訊錄目前無人填寫 LINE User ID（可在「學生通訊錄 → 編輯」補填）</span>
+                        <span className="text-[11px] font-bold text-slate-400">
+                          目前尚未讀取到已綁定家長（請確認已加入 doGet 查詢函式並點「同步 GAS 名單」）。
+                        </span>
                       ) : (
-                        boundParentStats.boundStudents.map(s => (
-                          <span key={s.id} className="px-2 py-0.5 rounded-lg bg-[#E8F8EE] border border-[#A6E6BE] text-[#057A35] text-[11px] font-black">
-                            ✅ {s.number}號 {s.name}
-                          </span>
-                        ))
+                        <>
+                          <div className="flex flex-wrap gap-1">
+                            {boundParentStats.boundStudents.map(s => {
+                              const cnt = Number(gasBoundInfo.counts?.[String(s.number)]) || 0;
+                              return (
+                                <span key={s.id} className="px-2 py-0.5 rounded-lg bg-[#E8F8EE] border border-[#A6E6BE] text-[#057A35] text-[11px] font-black">
+                                  ✅ {s.number}號 {s.name}{cnt > 1 ? ` (×${cnt})` : ''}
+                                </span>
+                              );
+                            })}
+                          </div>
+                          {boundParentStats.unboundStudents.length > 0 && (
+                            <div className="text-[10px] font-bold text-slate-500">
+                              尚未綁定（{boundParentStats.unboundStudents.length} 人）：
+                              {boundParentStats.unboundStudents.map(s => `${s.number}號${s.name}`).join('、')}
+                            </div>
+                          )}
+                        </>
                       )}
                     </div>
                   )}
@@ -4070,7 +4284,7 @@ function AttendanceBoard({
                         >
                           全選
                         </button>
-                        {boundParentStats.hasAnyLocalBinding && (
+                        {boundParentStats.hasAnyBindingInfo && (
                           <button
                             type="button"
                             onClick={() => setSelectedMissingStudentNums(missingByStudentList.filter(e => e.isBound).map(e => e.student.number))}
@@ -4122,11 +4336,11 @@ function AttendanceBoard({
                                 <span className="font-black text-slate-800">
                                   {student.number}號 {student.name}
                                 </span>
-                                {boundParentStats.hasAnyLocalBinding && (
+                                {boundParentStats.hasAnyBindingInfo && (
                                   <span className={`ml-1.5 px-1.5 py-0.5 rounded text-[10px] font-black ${
                                     isBound ? 'bg-[#E8F8EE] text-[#057A35]' : 'bg-amber-100 text-amber-800'
                                   }`}>
-                                    {isBound ? '已綁定' : '未填 ID'}
+                                    {isBound ? '已綁定' : '未綁定'}
                                   </span>
                                 )}
                                 <div className="text-[11px] font-bold text-[#835555] mt-0.5 break-words">
@@ -6068,7 +6282,9 @@ export default function App() {
           birthday: sanitizeStr(s.birthday),
           studentPhone: sanitizeStr(s.studentPhone),
           parentPhone: sanitizeStr(s.parentPhone || s.parentPhone1),
-          parentLineId: sanitizeStr(s.parentLineId),
+          parentLineId: sanitizeStr(
+            s.parentLineId || s.parentLineUserId || s.lineUserId || s.lineId || s.lineUid
+          ),
           address: sanitizeStr(s.address),
           note: sanitizeStr(s.note)
         }));
