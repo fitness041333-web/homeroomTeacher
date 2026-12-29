@@ -6477,18 +6477,18 @@ function ExamBoard({
       ref={boardContainerRef}
       className={
         isFullscreen
-          ? 'fixed inset-0 z-[80] bg-[#F4F1EC] overflow-y-auto p-4 sm:p-6 flex flex-col gap-4'
-          : 'space-y-4'
+          ? 'fixed inset-0 z-[80] bg-[#F4F1EC] overflow-y-auto p-3 sm:p-4 flex flex-col gap-2.5'
+          : 'space-y-2.5'
       }
     >
       {/* 1. 頂部控制列（免登入可切換日期、節次與全螢幕） */}
-      <div className="bg-white rounded-3xl px-4 py-3.5 border border-[#DBD2C9] shadow-sm flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-        <div className="space-y-1.5 min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-full bg-[#5C7488] text-white text-xs font-black">
+      <div className="bg-white rounded-2xl px-3.5 py-2 border border-[#DBD2C9] shadow-sm flex flex-col xl:flex-row xl:items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="px-2 py-0.5 rounded-full bg-[#5C7488] text-white text-xs font-black shrink-0">
               {classTitle}
             </span>
-            <h2 className="text-lg sm:text-xl font-black text-[#3F454A] truncate">
+            <h2 className="text-base sm:text-lg font-black text-[#3F454A] truncate">
               📝 {schedule.title}
             </h2>
           </div>
@@ -6505,7 +6505,7 @@ function ExamBoard({
                     setSelectedDayId(day.id);
                     setManualPeriodNum(null);
                   }}
-                  className={`px-3 py-1.5 rounded-xl text-xs sm:text-sm font-black border-2 transition flex items-center gap-1.5 ${
+                  className={`px-2.5 py-1 rounded-xl text-xs font-black border-2 transition flex items-center gap-1 ${
                     active
                       ? 'bg-[#5C7488] text-white border-[#5C7488] shadow-sm'
                       : 'bg-[#FAF8F5] text-[#4A5056] border-[#DBD2C9] hover:border-[#7A848D]'
@@ -6528,295 +6528,44 @@ function ExamBoard({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           {isAdmin ? (
             <button
               type="button"
               onClick={openEditModal}
-              className="px-3.5 py-2 rounded-xl bg-[#976666] hover:bg-[#7F5252] text-white font-black text-xs sm:text-sm flex items-center gap-1.5 shadow-sm transition"
+              className="px-3 py-1.5 rounded-xl bg-[#976666] hover:bg-[#7F5252] text-white font-black text-xs flex items-center gap-1 shadow-sm transition"
             >
-              <Edit3 className="w-4 h-4" /> 編輯考程與注意事項
+              <Edit3 className="w-3.5 h-3.5" /> 編輯考程與注意事項
             </button>
           ) : (
-            <span className="px-3 py-2 rounded-xl bg-[#F2EFEA] text-[#6B737B] border border-[#DBD2C9] font-bold text-xs flex items-center gap-1.5">
-              <Lock className="w-3.5 h-3.5" /> 導師登入後可修改考程
+            <span className="px-2.5 py-1.5 rounded-xl bg-[#F2EFEA] text-[#6B737B] border border-[#DBD2C9] font-bold text-xs flex items-center gap-1">
+              <Lock className="w-3 h-3" /> 導師登入後可修改考程
             </span>
           )}
           {onGoToAttendance && !isFullscreen && (
             <button
               type="button"
               onClick={onGoToAttendance}
-              className="px-3.5 py-2 rounded-xl bg-[#EEF2EE] hover:bg-[#DCE3DC] text-[#4F6151] border border-[#A9B7AA] font-black text-xs sm:text-sm flex items-center gap-1.5 transition"
+              className="px-3 py-1.5 rounded-xl bg-[#EEF2EE] hover:bg-[#DCE3DC] text-[#4F6151] border border-[#A9B7AA] font-black text-xs flex items-center gap-1 transition"
             >
-              <Clock className="w-4 h-4" /> 回早自習點名調整
+              <Clock className="w-3.5 h-3.5" /> 回早自習點名調整
             </button>
           )}
           <button
             type="button"
             onClick={handleToggleFullscreen}
-            className="px-3.5 py-2 rounded-xl bg-[#5C7488] hover:bg-[#4A6072] text-white font-black text-xs sm:text-sm flex items-center gap-1.5 shadow-sm transition"
+            className="px-3 py-1.5 rounded-xl bg-[#5C7488] hover:bg-[#4A6072] text-white font-black text-xs flex items-center gap-1 shadow-sm transition"
           >
-            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
             {isFullscreen ? '退出全螢幕' : '全螢幕投影'}
           </button>
         </div>
       </div>
 
-      {/* 2. 當日作文／50 分鐘時間不同醒目提醒條 */}
-      {writingPeriodsInDay.length > 0 && (
-        <div className="bg-[#FFF4D6] border-2 border-[#D99B26] rounded-2xl px-4 py-3 text-[#6B4400] shadow-sm flex flex-wrap items-center gap-2 text-sm sm:text-base font-black">
-          <span className="px-2.5 py-0.5 rounded-lg bg-[#C9821E] text-white text-xs sm:text-sm shrink-0">
-            ⚠️ 時間不同提醒
-          </span>
-          <span>
-            今日{' '}
-            {writingPeriodsInDay
-              .map(p => `第 ${p.period} 節「${p.subject}」為 ${getExamDurationMins(p.start, p.end)} 分鐘（${p.start} – ${p.end}）`)
-              .join('、')}
-            ，與一般 45 分鐘節次不同，請留意作答時間！
-          </span>
-        </div>
-      )}
-
-      {/* 3. 核心大字區：左為目前節次與時間／右為應到實到與未到請假名單 */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1">
-        {/* 左側：超大節次與時鐘主看板 */}
-        <div className={`lg:col-span-7 rounded-3xl border-[3px] p-5 sm:p-7 shadow-sm flex flex-col justify-between gap-5 ${heroTheme.box}`}>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className={`px-3 py-1 rounded-full text-xs sm:text-sm font-black ${heroTheme.badge}`}>
-                {heroStatusText}
-              </span>
-              {isManualMode && (
-                <button
-                  type="button"
-                  onClick={() => setManualPeriodNum(null)}
-                  className="px-2.5 py-1 rounded-full bg-white/85 hover:bg-white text-[#4A5056] border border-black/15 text-xs font-black transition"
-                >
-                  切回自動判斷
-                </button>
-              )}
-              {!isManualMode && liveStatus.state === 'break' && liveStatus.nextPeriod && (
-                <span className="px-2.5 py-1 rounded-full bg-white/80 text-[#4A5056] text-xs font-black border border-black/10">
-                  下一節預告
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2 bg-white/80 border border-black/10 rounded-2xl px-3.5 py-1.5 shadow-sm">
-              <Clock className="w-5 h-5 opacity-75" />
-              <span className="font-mono text-2xl sm:text-3xl font-black tracking-wider">
-                {timeHMS}
-              </span>
-            </div>
-          </div>
-
-          {/* 當前科目大字呈現 */}
-          <div className="text-center space-y-3 py-2 sm:py-4">
-            {displayPeriod ? (
-              <>
-                <div className="flex flex-wrap items-center justify-center gap-2.5">
-                  <span className="text-xl sm:text-2xl font-black opacity-85">
-                    第 {displayPeriod.period} 節
-                  </span>
-                  <span className={`px-3 py-0.5 rounded-full text-sm sm:text-base font-black ${heroTheme.badge}`}>
-                    {heroTheme.label}
-                  </span>
-                  {heroIsSpecial && (
-                    <span className="px-3 py-0.5 rounded-full bg-[#C9821E] text-white text-sm sm:text-base font-black shadow-sm">
-                      ⚠️ {heroDurMins} 分鐘（時間不同）
-                    </span>
-                  )}
-                </div>
-
-                <div className="text-5xl sm:text-7xl font-black tracking-wider leading-tight break-words">
-                  {displayPeriod.subject || heroTheme.label}
-                </div>
-
-                <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-                  <span className="font-mono text-3xl sm:text-5xl font-black tracking-wide">
-                    {displayPeriod.start} – {displayPeriod.end}
-                  </span>
-                  <span className={`px-3.5 py-1 rounded-2xl text-base sm:text-xl font-black border-2 ${
-                    heroIsSpecial
-                      ? 'bg-[#C9821E] text-white border-[#A86A14]'
-                      : 'bg-white/80 border-black/15'
-                  }`}>
-                    共 {heroDurMins} 分鐘
-                  </span>
-                </div>
-
-                {/* 平穩的剩餘時間顯示（不變色閃爍提醒、不放音效） */}
-                {!isManualMode && isSelectedDayToday && (liveStatus.state === 'active' || liveStatus.state === 'break' || liveStatus.state === 'before') && (
-                  <div className="max-w-md mx-auto pt-2 space-y-1.5">
-                    <div className="flex items-center justify-between text-xs sm:text-sm font-black opacity-80">
-                      <span>
-                        {liveStatus.state === 'active'
-                          ? '距本節結束'
-                          : liveStatus.state === 'break'
-                          ? `距第 ${liveStatus.nextPeriod?.period} 節開始`
-                          : '距第一節開始'}
-                      </span>
-                      <span className="font-mono text-base sm:text-lg">
-                        {formatDurationCountdown(liveStatus.countdownSec)}
-                      </span>
-                    </div>
-                    {liveStatus.state === 'active' && (
-                      <div className="h-2.5 w-full rounded-full bg-black/10 overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-current opacity-55 transition-all duration-1000"
-                          style={{ width: `${liveStatus.progressPct}%` }}
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {!isManualMode && isSelectedDayToday && liveStatus.state === 'after' && (
-                  <div className="text-sm sm:text-base font-black opacity-75 pt-1">
-                    🎉 今日全部 7 節考程已結束
-                  </div>
-                )}
-              </>
-            ) : (
-              <div className="text-2xl font-black opacity-70">尚未設定節次資料</div>
-            )}
-          </div>
-
-          {/* 考場注意事項（自訂文字區） */}
-          <div className="bg-white/85 rounded-2xl p-4 border border-black/10 space-y-1.5">
-            <div className="text-xs sm:text-sm font-black opacity-80 flex items-center gap-1.5">
-              <FileText className="w-4 h-4" /> 考場注意事項
-            </div>
-            <p className="text-sm sm:text-base font-bold text-[#3F454A] whitespace-pre-wrap leading-relaxed">
-              {schedule.notes?.trim() ? schedule.notes : '（導師登入後可於「編輯考程與注意事項」填寫提醒事項）'}
-            </p>
-          </div>
-        </div>
-
-        {/* 右側：應到／實到／尚未到校／請假名單（自動連動早自習點名） */}
-        <div className="lg:col-span-5 bg-white rounded-3xl border-2 border-[#DBD2C9] p-5 shadow-sm flex flex-col gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#EFECE6]">
-            <div>
-              <h3 className="text-base sm:text-lg font-black text-[#3F454A] flex items-center gap-1.5">
-                <Users className="w-5 h-5 text-[#5C7488]" /> 應到／實到與缺席名單
-              </h3>
-              <div className="text-xs font-bold text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5">
-                <span>連動點名日期：{attendanceSourceDate}</span>
-                <span>·</span>
-                <span className="text-[#5C7488] font-black">
-                  {attendancePeriodNum !== null ? `依第 ${attendancePeriodNum} 節判斷請假` : '顯示當日全部請假'}
-                </span>
-              </div>
-            </div>
-            {!isSelectedDayToday && (
-              <button
-                type="button"
-                onClick={() => setUseTodayAttendance(v => !v)}
-                className={`px-2.5 py-1 rounded-xl text-[11px] font-black border transition ${
-                  useTodayAttendance
-                    ? 'bg-[#5C7488] text-white border-[#5C7488]'
-                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                }`}
-              >
-                {useTodayAttendance ? '改回考日點名' : '改看今日點名'}
-              </button>
-            )}
-          </div>
-
-          {/* 4 大數據方塊 */}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="bg-[#EDF1F4] border-2 border-[#99A8B5] rounded-2xl p-3.5 text-center">
-              <div className="text-xs sm:text-sm font-black text-[#3F5364]">應到人數</div>
-              <div className="text-4xl sm:text-5xl font-black text-[#2D3D4A] mt-0.5 font-mono">
-                {attendanceSummary.totalCount}
-              </div>
-            </div>
-            <div className="bg-[#EEF2EE] border-2 border-[#A9B7AA] rounded-2xl p-3.5 text-center">
-              <div className="text-xs sm:text-sm font-black text-[#445746]">實到人數</div>
-              <div className="text-4xl sm:text-5xl font-black text-[#2F4631] mt-0.5 font-mono">
-                {attendanceSummary.presentCount}
-              </div>
-              {attendanceSummary.arrivedLateList.length > 0 && (
-                <div className="text-[11px] font-bold text-[#4F6151] mt-0.5">
-                  含已到校遲到 {attendanceSummary.arrivedLateList.length} 人
-                </div>
-              )}
-            </div>
-            <div className="bg-[#F5ECEC] border-2 border-[#C09D9B] rounded-2xl p-3.5 text-center">
-              <div className="text-xs sm:text-sm font-black text-[#835555]">尚未到校</div>
-              <div className="text-4xl sm:text-5xl font-black text-[#7A3F3F] mt-0.5 font-mono">
-                {attendanceSummary.notArrivedList.length}
-              </div>
-            </div>
-            <div className="bg-[#EFEFF2] border-2 border-[#B6B6C2] rounded-2xl p-3.5 text-center">
-              <div className="text-xs sm:text-sm font-black text-[#545460]">
-                {attendancePeriodNum !== null ? `第 ${attendancePeriodNum} 節請假` : '請假人數'}
-              </div>
-              <div className="text-4xl sm:text-5xl font-black text-[#4A4A55] mt-0.5 font-mono">
-                {attendanceSummary.leaveList.length}
-              </div>
-            </div>
-          </div>
-
-          {/* 尚未到校名單（座號＋姓名） */}
-          <div className="bg-[#FAF2F2] border border-[#E2CACA] rounded-2xl p-3.5 space-y-2">
-            <div className="text-sm font-black text-[#835555]">
-              ⏳ 尚未到校名單（{attendanceSummary.notArrivedList.length} 人）
-            </div>
-            {attendanceSummary.notArrivedList.length === 0 ? (
-              <div className="text-sm font-bold text-[#4F6151]">🎉 目前無尚未到校同學</div>
-            ) : (
-              <div className="flex flex-wrap gap-2">
-                {attendanceSummary.notArrivedList.map(({ student, reason }) => (
-                  <span
-                    key={student.id}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border-2 border-[#C09D9B] text-[#6D3B3B] text-base sm:text-lg font-black shadow-sm"
-                  >
-                    <span>{student.number}號 {student.name}</span>
-                    <span className="px-1.5 py-0.5 rounded-md bg-[#976666] text-white text-[11px] leading-none">
-                      {reason}
-                    </span>
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* 請假名單（座號＋姓名） */}
-          <div className="bg-[#F4F3F7] border border-[#D4D4DE] rounded-2xl p-3.5 space-y-2 flex-1">
-            <div className="text-sm font-black text-[#545460]">
-              🏥 {attendancePeriodNum !== null ? `第 ${attendancePeriodNum} 節請假名單` : '當日請假名單'}（{attendanceSummary.leaveList.length} 人）
-            </div>
-            {attendanceSummary.leaveList.length === 0 ? (
-              <div className="text-sm font-bold text-slate-500">無請假同學</div>
-            ) : (
-              <div className="flex flex-wrap gap-2">
-                {attendanceSummary.leaveList.map(({ student, label }) => (
-                  <span
-                    key={student.id}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border-2 border-[#B6B6C2] text-[#4A4A55] text-base sm:text-lg font-black shadow-sm"
-                  >
-                    <span>{student.number}號 {student.name}</span>
-                    <span className="px-1.5 py-0.5 rounded-md bg-[#8A8A96] text-white text-[11px] leading-none">
-                      {label}
-                    </span>
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="text-[11px] font-bold text-slate-400 text-center">
-            如需調整出缺勤或補登到校時間，請至「早自習點名」頁面修改，本大屏會自動即時同步。
-          </div>
-        </div>
-      </div>
-
-      {/* 4. 當日固定 7 節完整時程表（點擊任一節可切換大字預覽與該節請假名單） */}
-      <div className="bg-white rounded-3xl p-4 border border-[#DBD2C9] shadow-sm space-y-2.5">
+      {/* 2. 當日固定 7 節完整時程表（移至最上方，點擊任一節可切換大字預覽與該節請假名單） */}
+      <div className="bg-white rounded-2xl p-2.5 sm:p-3 border border-[#DBD2C9] shadow-sm space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs sm:text-sm font-black text-[#4A5056]">
+          <span className="text-xs font-black text-[#4A5056]">
             📅 {formatExamDayShortLabel(selectedDay?.date)} 完整 7 節考程表（點選節次卡片可切換顯示該節與該節請假名單）
           </span>
           {isManualMode && (
@@ -6829,7 +6578,7 @@ function ExamBoard({
             </button>
           )}
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
           {(selectedDay?.periods || []).map(p => {
             const theme = getPeriodCardTheme(p);
             const dur = getExamDurationMins(p.start, p.end);
@@ -6840,32 +6589,283 @@ function ExamBoard({
                 key={p.period}
                 type="button"
                 onClick={() => setManualPeriodNum(prev => (prev === p.period ? null : p.period))}
-                className={`text-left rounded-2xl border-2 p-3 transition flex flex-col justify-between gap-1.5 ${theme.box} ${
-                  isHighlighted ? 'ring-4 ring-[#5C7488]/35 shadow-md scale-[1.02]' : 'hover:shadow-sm'
+                className={`text-left rounded-xl border-2 p-2 transition flex flex-col justify-between gap-1 ${theme.box} ${
+                  isHighlighted ? 'ring-4 ring-[#5C7488]/35 shadow-md scale-[1.01]' : 'hover:shadow-sm'
                 }`}
               >
                 <div className="flex items-center justify-between gap-1">
-                  <span className="text-xs font-black opacity-85">第 {p.period} 節</span>
-                  <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-black leading-none ${theme.badge}`}>
+                  <span className="text-[11px] font-black opacity-85">第 {p.period} 節</span>
+                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-black leading-none ${theme.badge}`}>
                     {theme.label}
                   </span>
                 </div>
-                <div className="text-lg sm:text-xl font-black truncate leading-tight">
+                <div className="text-base sm:text-lg font-black truncate leading-tight">
                   {p.subject || theme.label}
                 </div>
-                <div className="space-y-1">
-                  <div className="font-mono text-xs font-black opacity-85">
-                    {p.start} – {p.end}
-                  </div>
-                  <div className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black leading-none ${
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-mono text-[11px] font-black opacity-85 whitespace-nowrap">
+                    {p.start}–{p.end}
+                  </span>
+                  <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black leading-none ${
                     isSpecial ? 'bg-[#C9821E] text-white' : 'bg-white/75 text-[#4A5056]'
                   }`}>
-                    {isSpecial ? `⚠️ ${dur}分・時間不同` : `${dur} 分鐘`}
-                  </div>
+                    {isSpecial ? `⚠️ ${dur}分・不同` : `${dur}分`}
+                  </span>
                 </div>
               </button>
             );
           })}
+        </div>
+      </div>
+
+      {/* 3. 當日作文／50 分鐘時間不同醒目提醒條 */}
+      {writingPeriodsInDay.length > 0 && (
+        <div className="bg-[#FFF4D6] border-2 border-[#D99B26] rounded-xl px-3.5 py-1.5 text-[#6B4400] shadow-sm flex flex-wrap items-center gap-2 text-xs sm:text-sm font-black">
+          <span className="px-2 py-0.5 rounded-md bg-[#C9821E] text-white text-[11px] sm:text-xs shrink-0">
+            ⚠️ 時間不同提醒
+          </span>
+          <span>
+            今日{' '}
+            {writingPeriodsInDay
+              .map(p => `第 ${p.period} 節「${p.subject}」為 ${getExamDurationMins(p.start, p.end)} 分鐘（${p.start} – ${p.end}）`)
+              .join('、')}
+            ，與一般 45 分鐘節次不同，請留意作答時間！
+          </span>
+        </div>
+      )}
+
+      {/* 4. 核心區（稍微縮小以配合一頁完整呈現）：左為目前節次與時間／右為應到實到與未到請假名單 */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 flex-1 min-h-0">
+        {/* 左側：節次與時鐘主看板 */}
+        <div className={`lg:col-span-7 rounded-2xl border-[3px] p-3.5 sm:p-4 shadow-sm flex flex-col justify-between gap-2.5 ${heroTheme.box}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className={`px-2.5 py-0.5 rounded-full text-xs font-black ${heroTheme.badge}`}>
+                {heroStatusText}
+              </span>
+              {isManualMode && (
+                <button
+                  type="button"
+                  onClick={() => setManualPeriodNum(null)}
+                  className="px-2 py-0.5 rounded-full bg-white/85 hover:bg-white text-[#4A5056] border border-black/15 text-[11px] font-black transition"
+                >
+                  切回自動判斷
+                </button>
+              )}
+              {!isManualMode && liveStatus.state === 'break' && liveStatus.nextPeriod && (
+                <span className="px-2 py-0.5 rounded-full bg-white/80 text-[#4A5056] text-[11px] font-black border border-black/10">
+                  下一節預告
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 bg-white/80 border border-black/10 rounded-xl px-3 py-1 shadow-sm">
+              <Clock className="w-4 h-4 opacity-75" />
+              <span className="font-mono text-xl sm:text-2xl font-black tracking-wider leading-none">
+                {timeHMS}
+              </span>
+            </div>
+          </div>
+
+          {/* 當前科目呈現（稍微縮小字級，維持投影清晰） */}
+          <div className="text-center space-y-1.5 py-1 sm:py-2">
+            {displayPeriod ? (
+              <>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <span className="text-lg sm:text-xl font-black opacity-85">
+                    第 {displayPeriod.period} 節
+                  </span>
+                  <span className={`px-2.5 py-0.5 rounded-full text-xs sm:text-sm font-black ${heroTheme.badge}`}>
+                    {heroTheme.label}
+                  </span>
+                  {heroIsSpecial && (
+                    <span className="px-2.5 py-0.5 rounded-full bg-[#C9821E] text-white text-xs sm:text-sm font-black shadow-sm">
+                      ⚠️ {heroDurMins} 分鐘（時間不同）
+                    </span>
+                  )}
+                </div>
+
+                <div className="text-4xl sm:text-5xl xl:text-[54px] font-black tracking-wider leading-tight break-words">
+                  {displayPeriod.subject || heroTheme.label}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-0.5">
+                  <span className="font-mono text-2xl sm:text-3xl xl:text-4xl font-black tracking-wide leading-tight">
+                    {displayPeriod.start} – {displayPeriod.end}
+                  </span>
+                  <span className={`px-3 py-0.5 rounded-xl text-sm sm:text-base font-black border-2 ${
+                    heroIsSpecial
+                      ? 'bg-[#C9821E] text-white border-[#A86A14]'
+                      : 'bg-white/80 border-black/15'
+                  }`}>
+                    共 {heroDurMins} 分鐘
+                  </span>
+                </div>
+
+                {/* 平穩的剩餘時間顯示（不變色閃爍提醒、不放音效） */}
+                {!isManualMode && isSelectedDayToday && (liveStatus.state === 'active' || liveStatus.state === 'break' || liveStatus.state === 'before') && (
+                  <div className="max-w-md mx-auto pt-1 space-y-1">
+                    <div className="flex items-center justify-between text-xs font-black opacity-80">
+                      <span>
+                        {liveStatus.state === 'active'
+                          ? '距本節結束'
+                          : liveStatus.state === 'break'
+                          ? `距第 ${liveStatus.nextPeriod?.period} 節開始`
+                          : '距第一節開始'}
+                      </span>
+                      <span className="font-mono text-sm sm:text-base">
+                        {formatDurationCountdown(liveStatus.countdownSec)}
+                      </span>
+                    </div>
+                    {liveStatus.state === 'active' && (
+                      <div className="h-2 w-full rounded-full bg-black/10 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-current opacity-55 transition-all duration-1000"
+                          style={{ width: `${liveStatus.progressPct}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {!isManualMode && isSelectedDayToday && liveStatus.state === 'after' && (
+                  <div className="text-xs sm:text-sm font-black opacity-75 pt-0.5">
+                    🎉 今日全部 7 節考程已結束
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="text-xl font-black opacity-70">尚未設定節次資料</div>
+            )}
+          </div>
+
+          {/* 考場注意事項（自訂文字區） */}
+          <div className="bg-white/85 rounded-xl p-2.5 sm:p-3 border border-black/10 space-y-0.5">
+            <div className="text-xs font-black opacity-80 flex items-center gap-1">
+              <FileText className="w-3.5 h-3.5" /> 考場注意事項
+            </div>
+            <p className="text-xs sm:text-sm font-bold text-[#3F454A] whitespace-pre-wrap leading-snug">
+              {schedule.notes?.trim() ? schedule.notes : '（導師登入後可於「編輯考程與注意事項」填寫提醒事項）'}
+            </p>
+          </div>
+        </div>
+
+        {/* 右側：應到／實到／尚未到校／請假名單（精簡高度） */}
+        <div className="lg:col-span-5 bg-white rounded-2xl border-2 border-[#DBD2C9] p-3 sm:p-3.5 shadow-sm flex flex-col gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 pb-1.5 border-b border-[#EFECE6]">
+            <div>
+              <h3 className="text-sm sm:text-base font-black text-[#3F454A] flex items-center gap-1.5">
+                <Users className="w-4 h-4 text-[#5C7488]" /> 應到／實到與缺席名單
+              </h3>
+              <div className="text-[11px] font-bold text-slate-500 flex flex-wrap items-center gap-1">
+                <span>連動點名：{attendanceSourceDate}</span>
+                <span>·</span>
+                <span className="text-[#5C7488] font-black">
+                  {attendancePeriodNum !== null ? `依第 ${attendancePeriodNum} 節判斷請假` : '顯示當日全部請假'}
+                </span>
+              </div>
+            </div>
+            {!isSelectedDayToday && (
+              <button
+                type="button"
+                onClick={() => setUseTodayAttendance(v => !v)}
+                className={`px-2 py-1 rounded-lg text-[11px] font-black border transition ${
+                  useTodayAttendance
+                    ? 'bg-[#5C7488] text-white border-[#5C7488]'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                {useTodayAttendance ? '改回考日點名' : '改看今日點名'}
+              </button>
+            )}
+          </div>
+
+          {/* 4 大數據方塊 */}
+          <div className="grid grid-cols-2 gap-2">
+            <div className="bg-[#EDF1F4] border-2 border-[#99A8B5] rounded-xl p-2 text-center">
+              <div className="text-xs font-black text-[#3F5364]">應到人數</div>
+              <div className="text-2xl sm:text-3xl font-black text-[#2D3D4A] leading-tight font-mono">
+                {attendanceSummary.totalCount}
+              </div>
+            </div>
+            <div className="bg-[#EEF2EE] border-2 border-[#A9B7AA] rounded-xl p-2 text-center">
+              <div className="text-xs font-black text-[#445746]">實到人數</div>
+              <div className="text-2xl sm:text-3xl font-black text-[#2F4631] leading-tight font-mono">
+                {attendanceSummary.presentCount}
+              </div>
+              {attendanceSummary.arrivedLateList.length > 0 && (
+                <div className="text-[10px] font-bold text-[#4F6151] leading-none mt-0.5">
+                  含已到校遲到 {attendanceSummary.arrivedLateList.length} 人
+                </div>
+              )}
+            </div>
+            <div className="bg-[#F5ECEC] border-2 border-[#C09D9B] rounded-xl p-2 text-center">
+              <div className="text-xs font-black text-[#835555]">尚未到校</div>
+              <div className="text-2xl sm:text-3xl font-black text-[#7A3F3F] leading-tight font-mono">
+                {attendanceSummary.notArrivedList.length}
+              </div>
+            </div>
+            <div className="bg-[#EFEFF2] border-2 border-[#B6B6C2] rounded-xl p-2 text-center">
+              <div className="text-xs font-black text-[#545460]">
+                {attendancePeriodNum !== null ? `第 ${attendancePeriodNum} 節請假` : '請假人數'}
+              </div>
+              <div className="text-2xl sm:text-3xl font-black text-[#4A4A55] leading-tight font-mono">
+                {attendanceSummary.leaveList.length}
+              </div>
+            </div>
+          </div>
+
+          {/* 尚未到校名單（座號＋姓名） */}
+          <div className="bg-[#FAF2F2] border border-[#E2CACA] rounded-xl p-2.5 space-y-1 max-h-24 overflow-y-auto">
+            <div className="text-xs sm:text-sm font-black text-[#835555]">
+              ⏳ 尚未到校名單（{attendanceSummary.notArrivedList.length} 人）
+            </div>
+            {attendanceSummary.notArrivedList.length === 0 ? (
+              <div className="text-xs sm:text-sm font-bold text-[#4F6151]">🎉 目前無尚未到校同學</div>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {attendanceSummary.notArrivedList.map(({ student, reason }) => (
+                  <span
+                    key={student.id}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#C09D9B] text-[#6D3B3B] text-sm font-black shadow-sm"
+                  >
+                    <span>{student.number}號 {student.name}</span>
+                    <span className="px-1 py-0.5 rounded bg-[#976666] text-white text-[10px] leading-none">
+                      {reason}
+                    </span>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 請假名單（座號＋姓名） */}
+          <div className="bg-[#F4F3F7] border border-[#D4D4DE] rounded-xl p-2.5 space-y-1 flex-1 max-h-28 overflow-y-auto">
+            <div className="text-xs sm:text-sm font-black text-[#545460]">
+              🏥 {attendancePeriodNum !== null ? `第 ${attendancePeriodNum} 節請假名單` : '當日請假名單'}（{attendanceSummary.leaveList.length} 人）
+            </div>
+            {attendanceSummary.leaveList.length === 0 ? (
+              <div className="text-xs sm:text-sm font-bold text-slate-500">無請假同學</div>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {attendanceSummary.leaveList.map(({ student, label }) => (
+                  <span
+                    key={student.id}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#B6B6C2] text-[#4A4A55] text-sm font-black shadow-sm"
+                  >
+                    <span>{student.number}號 {student.name}</span>
+                    <span className="px-1 py-0.5 rounded bg-[#8A8A96] text-white text-[10px] leading-none">
+                      {label}
+                    </span>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="text-[10px] font-bold text-slate-400 text-center leading-tight">
+            如需調整出缺勤或補登到校時間，請至「早自習點名」頁面修改，本大屏會自動即時同步。
+          </div>
         </div>
       </div>
 
