@@ -48,7 +48,7 @@ const LUNCH_FORM_URL =
 const BROADCAST_SHEET_ID = '1rIIdbs18K0iotQkfzU7v9XqxXfo2e4vl2W4HHNcvIrs';
 const BROADCAST_SHEET_GID = '2053851815';
 const BROADCAST_SHEET_VIEW_URL = `https://docs.google.com/spreadsheets/d/${BROADCAST_SHEET_ID}/edit?gid=${BROADCAST_SHEET_GID}#gid=${BROADCAST_SHEET_GID}`;
-// 依分頁名稱或 gid 組合 Google 試算表讀取網址（headers=0 避免狀態列被誤當表頭）
+// 依分頁名稱或 gid 組合 Google 試算表讀取網址（使用 headers=0 避免 gviz 吃掉第一列狀態欄位）
 const buildBroadcastSheetUrl = (type, { sheetName = '', gid = BROADCAST_SHEET_GID } = {}) => {
   if (type === 'export-csv') {
     return `https://docs.google.com/spreadsheets/d/${BROADCAST_SHEET_ID}/export?format=csv&gid=${gid}`;
@@ -205,172 +205,6 @@ const getLeaveLabel = (rec) => {
     return periodText ? `${base}(${periodText})` : base;
   }
   return base;
-};
-
-// ============================================================================
-// 段考大屏預設考程（依 115.1 第 2 次定期考查 PDF 建立，固定 7 節，各班獨立儲存）
-// ============================================================================
-const EXAM_STANDARD_PERIOD_TIMES = [
-  { period: 1, start: '08:20', end: '09:05' },
-  { period: 2, start: '09:15', end: '10:00' },
-  { period: 3, start: '10:15', end: '11:00' },
-  { period: 4, start: '11:10', end: '11:55' },
-  { period: 5, start: '13:15', end: '14:00' },
-  { period: 6, start: '14:10', end: '14:55' },
-  { period: 7, start: '15:15', end: '16:00' }
-];
-
-const DEFAULT_EXAM_NOTES = [
-  '1. 請將手機關機放置走廊書包，桌上僅留必要文具，違者依校規處理。',
-  '2. 選擇題請使用 2B 鉛筆劃記清楚，並仔細核對班級、座號與姓名。',
-  '3. 考試期間請保持安靜，不可提早交卷或左顧右盼。'
-].join('\n');
-
-const parseTimeStrToMins = (hhmm) => {
-  const m = String(hhmm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
-  if (!m) return null;
-  const h = Number(m[1]);
-  const min = Number(m[2]);
-  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
-  return h * 60 + min;
-};
-
-const minsToTimeStr = (totalMins) => {
-  const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.round(totalMins)));
-  return `${String(Math.floor(clamped / 60)).padStart(2, '0')}:${String(clamped % 60).padStart(2, '0')}`;
-};
-
-const addMinutesToTimeStr = (hhmm, deltaMins) => {
-  const base = parseTimeStrToMins(hhmm);
-  if (base === null) return hhmm || '08:20';
-  return minsToTimeStr(base + deltaMins);
-};
-
-const getExamDurationMins = (start, end) => {
-  const s = parseTimeStrToMins(start);
-  const e = parseTimeStrToMins(end);
-  if (s === null || e === null || e <= s) return 0;
-  return e - s;
-};
-
-const formatDurationCountdown = (totalSeconds) => {
-  const sec = Math.max(0, Math.floor(totalSeconds));
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = sec % 60;
-  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-};
-
-const isWritingPeriod = (p) => {
-  if (!p) return false;
-  return Boolean(p.isWriting) || /作文|寫作/.test(String(p.subject || ''));
-};
-
-const isSpecialDurationPeriod = (p) => {
-  if (!p) return false;
-  const mins = getExamDurationMins(p.start, p.end);
-  return isWritingPeriod(p) || (p.type === 'exam' && mins >= 50);
-};
-
-const formatExamDayShortLabel = (dateStr, fallbackLabel = '') => {
-  const m = String(dateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!m) return fallbackLabel || dateStr || '未定日期';
-  const d = new Date(`${dateStr}T00:00:00`);
-  const wk = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()] || '';
-  return `${Number(m[2])}/${Number(m[3])}（${wk}）`;
-};
-
-const buildBlankExamDay = (dateStr = getTodayStr()) => ({
-  id: `exd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-  date: dateStr,
-  periods: EXAM_STANDARD_PERIOD_TIMES.map(t => ({
-    period: t.period,
-    start: t.start,
-    end: t.end,
-    type: t.period % 2 === 1 ? 'study' : 'exam',
-    subject: t.period % 2 === 1 ? '自習' : '',
-    isWriting: false
-  }))
-});
-
-const DEFAULT_EXAM_SCHEDULE = {
-  title: '115 學年度第 1 學期 第 2 次定期考查',
-  notes: DEFAULT_EXAM_NOTES,
-  days: [
-    {
-      id: 'exd-115-1-2-d1',
-      date: '2026-12-02',
-      periods: [
-        { period: 1, start: '08:20', end: '09:05', type: 'study', subject: '自習', isWriting: false },
-        { period: 2, start: '09:15', end: '10:00', type: 'exam', subject: '數學', isWriting: false },
-        { period: 3, start: '10:15', end: '11:00', type: 'study', subject: '自習', isWriting: false },
-        { period: 4, start: '11:10', end: '11:55', type: 'exam', subject: '英語', isWriting: false },
-        { period: 5, start: '13:15', end: '14:00', type: 'study', subject: '自習', isWriting: false },
-        { period: 6, start: '14:10', end: '14:55', type: 'exam', subject: '社會', isWriting: false },
-        { period: 7, start: '15:15', end: '16:05', type: 'exam', subject: '寫作測驗', isWriting: true }
-      ]
-    },
-    {
-      id: 'exd-115-1-2-d2',
-      date: '2026-12-03',
-      periods: [
-        { period: 1, start: '08:20', end: '09:05', type: 'study', subject: '自習', isWriting: false },
-        { period: 2, start: '09:15', end: '10:00', type: 'exam', subject: '國文', isWriting: false },
-        { period: 3, start: '10:15', end: '11:00', type: 'study', subject: '自習', isWriting: false },
-        { period: 4, start: '11:10', end: '11:55', type: 'exam', subject: '自然', isWriting: false },
-        { period: 5, start: '13:15', end: '14:00', type: 'class', subject: '正常上課', isWriting: false },
-        { period: 6, start: '14:10', end: '14:55', type: 'class', subject: '正常上課', isWriting: false },
-        { period: 7, start: '15:15', end: '16:05', type: 'class', subject: '正常上課', isWriting: false }
-      ]
-    }
-  ]
-};
-
-// 正規化段考考程資料，確保每一天固定具有第 1～7 節
-const normalizeExamSchedule = (raw) => {
-  const src = raw && typeof raw === 'object' ? raw : DEFAULT_EXAM_SCHEDULE;
-  const rawDays = Array.isArray(src.days) && src.days.length > 0 ? src.days : DEFAULT_EXAM_SCHEDULE.days;
-  const days = rawDays.map((day, dIdx) => {
-    const rawPeriods = Array.isArray(day?.periods) ? day.periods : [];
-    const byNum = {};
-    rawPeriods.forEach(p => {
-      const n = Number(p?.period);
-      if (n >= 1 && n <= 7) byNum[n] = p;
-    });
-    const periods = EXAM_STANDARD_PERIOD_TIMES.map(std => {
-      const found = byNum[std.period] || {};
-      const type = ['exam', 'study', 'class'].includes(found.type) ? found.type : 'study';
-      const subject = sanitizeStr(found.subject) || (type === 'study' ? '自習' : type === 'class' ? '正常上課' : '考試');
-      const isWriting = Boolean(found.isWriting) || /作文|寫作/.test(subject);
-      const start = parseTimeStrToMins(found.start) !== null ? String(found.start).trim() : std.start;
-      const defaultEnd = isWriting ? addMinutesToTimeStr(start, 50) : std.end;
-      const end = parseTimeStrToMins(found.end) !== null ? String(found.end).trim() : defaultEnd;
-      return { period: std.period, start, end, type, subject, isWriting };
-    });
-    return {
-      id: sanitizeStr(day?.id) || `exd-${dIdx}-${sanitizeStr(day?.date)}`,
-      date: sanitizeStr(day?.date) || getTodayStr(),
-      periods
-    };
-  });
-  return {
-    title: sanitizeStr(src.title) || DEFAULT_EXAM_SCHEDULE.title,
-    notes: src.notes !== undefined && src.notes !== null ? String(src.notes) : DEFAULT_EXAM_NOTES,
-    days
-  };
-};
-
-// 判斷學生於指定節次是否請假（支援整天請假與起訖節次區間）
-const isStudentOnLeaveForPeriod = (rec, periodNum) => {
-  if (!rec || rec.status !== 'leave') return false;
-  if (rec.leaveAllDay !== false) return true;
-  const rawS = Number(rec.leaveStartPeriod);
-  const rawE = Number(rec.leaveEndPeriod);
-  if (!rawS || !rawE) return true;
-  const s = Math.min(rawS, rawE);
-  const e = Math.max(rawS, rawE);
-  return Number(periodNum) >= s && Number(periodNum) <= e;
 };
 
 // 學校每日出缺勤速報表 Google Form 設定
@@ -530,7 +364,6 @@ const extractDateStrFromCell = (val) => {
   return null;
 };
 
-// 過濾試算表固定提示文字、速報表、小當家評分與更新時間雜訊
 const isNoiseCellText = (rawText) => {
   const s = normalizeFullWidth(rawText).trim();
   if (!s) return true;
@@ -575,7 +408,6 @@ const getClassCodeDigits = (classTitle) => {
 
 const escapeRegexStr = (str) => String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// 將 Google gviz/tq JSON 回應轉為二維字串陣列（優先保留畫面上真實顯示文字 cell.f）
 const parseGvizJsonToRows = (rawText) => {
   const str = String(rawText || '');
   const start = str.indexOf('{');
@@ -601,7 +433,7 @@ const parseGvizJsonToRows = (rawText) => {
   return rows;
 };
 
-// 解析試算表二維陣列中的「代調課課表」、「速報表/小當家狀態」與「四處室無聲廣播」
+// 解析試算表二維陣列中的「代調課課表」、「四處室無聲廣播」與「速報表／小當家」狀態（含跨列掃描與診斷紀錄）
 const parseSchoolSheetRows = (rows, classTitle) => {
   const classCode = getClassCodeDigits(classTitle);
   const cleanClassTitle = normalizeFullWidth(classTitle).trim();
@@ -611,50 +443,37 @@ const parseSchoolSheetRows = (rows, classTitle) => {
 
   let sheetUpdatedDate = '';
   let sheetUpdatedTime = '';
-  let sheetQuickReportStatus = null; // 'done' | 'pending' | null
+  let sheetQuickReportStatus = null;
   let sheetQuickReportTime = '';
-  let sheetLunchStatus = null; // 'done' | 'pending' | null
+  let sheetLunchStatus = null;
   let sheetLunchTime = '';
   const statusDebugRows = [];
 
   const extractHMFromText = (val) => {
-    const m = normalizeFullWidth(val).match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
-    return m ? `${String(m[1]).padStart(2, '0')}:${m[2]}` : '';
+    const s = normalizeFullWidth(val);
+    const m = s.match(/(上午|下午|AM|PM)?\s*(?<!\d)([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?(?!\d)\s*(AM|PM)?/i);
+    if (!m) return '';
+    let h = Number(m[2]);
+    const min = m[3];
+    const meridiem = (m[1] || m[4] || '').toUpperCase();
+    if ((meridiem === '下午' || meridiem === 'PM') && h < 12) h += 12;
+    if ((meridiem === '上午' || meridiem === 'AM') && h === 12) h = 0;
+    return `${String(h).padStart(2, '0')}:${min}`;
   };
 
-  const isQuickLabelCell = (c) =>
-    /^(?:每日)?速報表(?:\s*[:：\(\[（【]|$|\s)/.test(c) && !c.includes('填速報表') && !c.includes('重整');
-  const isLunchLabelCell = (c) =>
-    /^(?:午餐|今日|營養午餐)?小當家(?:\s*[:：\(\[（【]|$|\s)/.test(c) && !c.includes('填小當家') && !c.includes('重整');
-  const isPendingText = (c) => /未填|尚未/.test(c);
-  const isDoneText = (c) => !isPendingText(c) && /已填|已完成|已送出|^[vV✓✔○◯]$/.test(c);
-
-  // 只擷取該標籤到下一個標籤之前的儲存格，避免「速報表」與「小當家」同列互相誤吃
-  const sliceTaskScope = (cells, startIdx) => {
-    const out = [cells[startIdx]];
-    for (let i = startIdx + 1; i < cells.length; i++) {
-      if (isQuickLabelCell(cells[i]) || isLunchLabelCell(cells[i])) break;
-      out.push(cells[i]);
-    }
-    return out;
-  };
-
-  const extractDoneTime = (seg) => {
-    const joined = seg.join(' ');
-    if (/未填|尚未|前填|提醒|截止|期限|重整|填小當家|填速報表/.test(joined)) return '';
-    return extractHMFromText(joined);
-  };
-
-  const hasRealLunchContent = (rowArr) => {
-    const txt = (rowArr || []).map(c => normalizeFullWidth(c).trim()).filter(Boolean).join(' ');
-    if (!txt || txt.includes('填小當家') || txt.includes('重整')) return false;
-    const hasRating = /份量\s*[:：]?\s*[1-5]/.test(txt) && /口味\s*[:：]?\s*[1-5]/.test(txt);
-    const hasDishFilled = /(?:主食|主菜|副菜一|副菜二|青菜|湯品)\s*[:：]\s*[^\s,，。]/.test(txt);
-    return hasRating || hasDishFilled;
-  };
+  const DONE_RE = /已填|已完成|已送出|已回報|已評分|✓|✔|✅/;
+  const PENDING_RE = /未填|尚未|未完成|未送出/;
 
   rows.forEach((row, rIdx) => {
     const cells = (row || []).map(c => normalizeFullWidth(c).trim());
+    const joinedRow = cells.join(' ');
+    if (/更新|速報表|小當家|已填|未填|尚未/.test(joinedRow) && statusDebugRows.length < 15) {
+      statusDebugRows.push({
+        label: /小當家/.test(joinedRow) ? '小當家' : /速報表/.test(joinedRow) ? '速報表' : '更新/狀態',
+        rowIdx: rIdx + 1,
+        cells: cells.slice(0, 12).map(c => c.slice(0, 24))
+      });
+    }
 
     if (!sheetUpdatedDate) {
       for (const c of cells) {
@@ -679,75 +498,70 @@ const parseSchoolSheetRows = (rows, classTitle) => {
       }
     }
 
-    const qrIdx = cells.findIndex(isQuickLabelCell);
+    // 收集本列與下方最多 2 列同區塊文字，解決「標題列與已填狀態／時間分開不同列」抓不到的問題
+    const collectTaskScope = (startIdx, oppositeRe) => {
+      const sameRowSlice = [];
+      for (let c = startIdx; c < cells.length; c++) {
+        if (c > startIdx && oppositeRe.test(cells[c])) break;
+        if (cells[c]) sameRowSlice.push(cells[c]);
+      }
+      const nextRowsCells = [];
+      for (let offset = 1; offset <= 2; offset++) {
+        const nextRow = rows[rIdx + offset];
+        if (!nextRow) break;
+        const normNext = nextRow.map(c => normalizeFullWidth(c).trim());
+        const nextJoined = normNext.join(' ');
+        if (/節次/.test(nextJoined) || oppositeRe.test(normNext[0] || '') || oppositeRe.test(normNext[1] || '')) break;
+        normNext.forEach(c => {
+          if (c && !c.includes('更新')) nextRowsCells.push(c);
+        });
+      }
+      return { sameRowSlice, scope: [...sameRowSlice, ...nextRowsCells] };
+    };
+
+    const qrIdx = cells.findIndex(c => /^(?:每日)?速報表(?:\s*[:：]|$)/.test(c) || (c.includes('速報表') && !c.includes('填速報表')));
     if (qrIdx !== -1) {
-      const scope = sliceTaskScope(cells, qrIdx);
-      statusDebugRows.push({ rowIdx: rIdx + 1, label: '速報表', cells: scope.slice(0, 6) });
-      const doneCell = scope.find(isDoneText);
-      const pendingCell = scope.find(isPendingText);
-      const inferredTime = extractDoneTime(scope);
+      const { sameRowSlice, scope } = collectTaskScope(qrIdx, /小當家/);
+      const doneCell = scope.find(c => DONE_RE.test(c) && !PENDING_RE.test(c));
+      const pendingCell = sameRowSlice.find(c => PENDING_RE.test(c)) || scope.find(c => PENDING_RE.test(c));
       if (doneCell) {
         sheetQuickReportStatus = 'done';
-        sheetQuickReportTime = extractHMFromText(doneCell) || extractHMFromText(scope.join(' ')) || sheetQuickReportTime;
+        sheetQuickReportTime = extractHMFromText(doneCell) || extractHMFromText(sameRowSlice.join(' ')) || extractHMFromText(scope.join(' ')) || sheetQuickReportTime;
       } else if (pendingCell && sheetQuickReportStatus !== 'done') {
         sheetQuickReportStatus = 'pending';
-      } else if (sheetQuickReportStatus === null && inferredTime) {
-        sheetQuickReportStatus = 'done';
-        sheetQuickReportTime = inferredTime;
       }
     }
 
-    const lunchIdx = cells.findIndex(isLunchLabelCell);
+    const lunchIdx = cells.findIndex(c => /^小當家(?:\s*[:：]|$)/.test(c) || (c.includes('小當家') && !c.includes('填小當家')));
     if (lunchIdx !== -1) {
-      const scope = sliceTaskScope(cells, lunchIdx);
-      const nextRow1 = rows[rIdx + 1] || [];
-      const nextRow2 = rows[rIdx + 2] || [];
-      statusDebugRows.push({ rowIdx: rIdx + 1, label: '小當家', cells: scope.slice(0, 6) });
-
-      const doneCell = scope.find(isDoneText);
-      const pendingCell = scope.find(isPendingText);
-      const inferredTime = extractDoneTime(scope);
-
+      const { sameRowSlice, scope } = collectTaskScope(lunchIdx, /速報表/);
+      const cleanSameRow = sameRowSlice.filter(c => !c.includes('填小當家') && !c.includes('更新'));
+      const doneCell = scope.find(c => DONE_RE.test(c) && !PENDING_RE.test(c));
+      const pendingCell = cleanSameRow.find(c => PENDING_RE.test(c)) || scope.find(c => PENDING_RE.test(c));
+      const sameRowTime = extractHMFromText(cleanSameRow.join(' '));
       if (doneCell) {
         sheetLunchStatus = 'done';
-        sheetLunchTime = extractHMFromText(doneCell) || extractHMFromText(scope.join(' ')) || sheetLunchTime;
+        sheetLunchTime = extractHMFromText(doneCell) || sameRowTime || extractHMFromText(scope.join(' ')) || sheetLunchTime;
+      } else if (sameRowTime && !pendingCell && sheetLunchStatus !== 'done') {
+        // 若同一列已出現填寫時間且無「未填」字樣，判定為已填
+        sheetLunchStatus = 'done';
+        sheetLunchTime = sameRowTime;
       } else if (pendingCell && sheetLunchStatus !== 'done') {
         sheetLunchStatus = 'pending';
-      } else if (sheetLunchStatus === null) {
-        if (inferredTime) {
-          sheetLunchStatus = 'done';
-          sheetLunchTime = inferredTime;
-        } else if (hasRealLunchContent(cells) || hasRealLunchContent(nextRow1) || hasRealLunchContent(nextRow2)) {
-          sheetLunchStatus = 'done';
-          sheetLunchTime =
-            extractDoneTime(nextRow1.map(c => normalizeFullWidth(c).trim())) ||
-            extractDoneTime(nextRow2.map(c => normalizeFullWidth(c).trim())) ||
-            sheetLunchTime;
-        } else {
-          const nextCells1 = nextRow1.map(c => normalizeFullWidth(c).trim());
-          const nextDone = nextCells1.find(isDoneText);
-          if (nextDone) {
-            sheetLunchStatus = 'done';
-            sheetLunchTime = extractHMFromText(nextDone) || extractDoneTime(nextCells1) || sheetLunchTime;
-          }
-        }
       }
     }
   });
 
-  // 備援：若試算表頂端 3 列未寫「更新」二字，仍嘗試辨識日期
+  // 備援：若未偵測到含「更新」字樣的日期，抓前 5 列第一個合法日期
   if (!sheetUpdatedDate) {
-    for (let r = 0; r < Math.min(3, rows.length); r++) {
-      const cells = (rows[r] || []).map(c => normalizeFullWidth(c).trim());
-      for (const c of cells) {
+    for (let r = 0; r < Math.min(rows.length, 5) && !sheetUpdatedDate; r++) {
+      for (const c of (rows[r] || [])) {
         const d = extractDateStrFromCell(c);
         if (d) {
           sheetUpdatedDate = d;
-          sheetUpdatedTime = sheetUpdatedTime || extractHMFromText(c);
           break;
         }
       }
-      if (sheetUpdatedDate) break;
     }
   }
 
@@ -776,7 +590,7 @@ const parseSchoolSheetRows = (rows, classTitle) => {
     }
   }
 
-  // 2. 全表掃描「日期列 + 下一列星期列」的課表結構
+  // 2. 全表掃描「日期列 + 星期列」的代調課課表
   let currentClassInTable = '';
   const allDetectedClasses = new Set();
   const rawScheduleEntries = [];
@@ -963,8 +777,8 @@ const parseSchoolSheetRows = (rows, classTitle) => {
       detectedClasses: Array.from(allDetectedClasses),
       headerRow: headerRowIdx >= 0 ? headerRowIdx + 1 : '未偵測',
       periodColsCount: Object.keys(periodColMap).length,
-      debugRows,
-      statusDebugRows
+      statusDebugRows,
+      debugRows
     }
   };
 };
@@ -973,7 +787,6 @@ const parseSchoolSheetData = (csvText, classTitle) => {
   return parseSchoolSheetRows(parseCSVRows(csvText), classTitle);
 };
 
-// 比對廣播文字是否點名到本班學生
 const matchStudentsInBroadcast = (text, classTitle, students) => {
   const matchedMap = new Map();
   const addMatch = (seatNum, reason) => {
@@ -1116,6 +929,153 @@ const extractAllCounselingRecords = (docData, resolveSeatNum, extraRecords = [])
 };
 
 // ============================================================================
+// 段考大屏預設資料與時間／請假判斷工具
+// ============================================================================
+const EXAM_PERIOD_DEFAULT_TIMES = [
+  { period: 1, start: '08:20', end: '09:05' },
+  { period: 2, start: '09:15', end: '10:00' },
+  { period: 3, start: '10:15', end: '11:00' },
+  { period: 4, start: '11:10', end: '11:55' },
+  { period: 5, start: '13:15', end: '14:00' },
+  { period: 6, start: '14:10', end: '14:55' },
+  { period: 7, start: '15:15', end: '16:00' }
+];
+
+const parseTimeStrToMins = (timeStr) => {
+  const m = String(timeStr || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return h * 60 + min;
+};
+
+const addMinutesToTimeStr = (timeStr, deltaMins) => {
+  const base = parseTimeStrToMins(timeStr);
+  if (base === null) return String(timeStr || '');
+  const total = Math.max(0, Math.min(23 * 60 + 59, base + Number(deltaMins || 0)));
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+};
+
+const getExamDurationMins = (start, end) => {
+  const s = parseTimeStrToMins(start);
+  const e = parseTimeStrToMins(end);
+  if (s === null || e === null || e <= s) return 0;
+  return e - s;
+};
+
+const isWritingPeriod = (p) =>
+  Boolean(p && (p.isWriting || /作文|寫作/.test(String(p.subject || ''))));
+
+const isSpecialDurationPeriod = (p) => {
+  if (!p) return false;
+  if (isWritingPeriod(p)) return true;
+  const dur = getExamDurationMins(p.start, p.end);
+  return p.type === 'exam' && dur >= 50;
+};
+
+const isStudentOnLeaveForPeriod = (rec, periodNum) => {
+  if (!rec || rec.status !== 'leave') return false;
+  if (rec.leaveAllDay !== false) return true;
+  const target = Number(periodNum);
+  const s = Math.min(Number(rec.leaveStartPeriod) || 1, Number(rec.leaveEndPeriod) || 8);
+  const e = Math.max(Number(rec.leaveStartPeriod) || 1, Number(rec.leaveEndPeriod) || 8);
+  if (Number.isNaN(target)) return true;
+  return target >= s && target <= e;
+};
+
+const formatExamDayShortLabel = (dateStr) => {
+  if (!dateStr) return '未設日期';
+  const dt = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(dt.getTime())) return String(dateStr);
+  const wk = ['日', '一', '二', '三', '四', '五', '六'][dt.getDay()];
+  return `${dt.getMonth() + 1}/${dt.getDate()}（${wk}）`;
+};
+
+const formatDurationCountdown = (totalSec) => {
+  const sec = Math.max(0, Math.floor(Number(totalSec) || 0));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+};
+
+const buildBlankExamDay = (dateStr) => ({
+  id: `day-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+  date: dateStr || getTodayStr(),
+  periods: EXAM_PERIOD_DEFAULT_TIMES.map(t => ({
+    period: t.period,
+    type: t.period % 2 === 1 ? 'study' : 'exam',
+    subject: t.period % 2 === 1 ? '自習' : '',
+    start: t.start,
+    end: t.end,
+    isWriting: false
+  }))
+});
+
+const DEFAULT_EXAM_SCHEDULE = {
+  title: '115 學年度第 1 學期 第 2 次定期考查',
+  notes: '請將手機關機並放置走廊，桌墊下清空；選擇題請用 2B 鉛筆畫卡，非選題請用黑色原子筆作答。',
+  days: [
+    {
+      id: 'exam-115-1-2-d1',
+      date: '2026-12-02',
+      periods: [
+        { period: 1, type: 'study', subject: '自習', start: '08:20', end: '09:05', isWriting: false },
+        { period: 2, type: 'exam', subject: '數學', start: '09:15', end: '10:00', isWriting: false },
+        { period: 3, type: 'study', subject: '自習', start: '10:15', end: '11:00', isWriting: false },
+        { period: 4, type: 'exam', subject: '英語', start: '11:10', end: '11:55', isWriting: false },
+        { period: 5, type: 'study', subject: '自習', start: '13:15', end: '14:00', isWriting: false },
+        { period: 6, type: 'exam', subject: '社會', start: '14:10', end: '14:55', isWriting: false },
+        { period: 7, type: 'exam', subject: '寫作測驗', start: '15:15', end: '16:05', isWriting: true }
+      ]
+    },
+    {
+      id: 'exam-115-1-2-d2',
+      date: '2026-12-03',
+      periods: [
+        { period: 1, type: 'study', subject: '自習', start: '08:20', end: '09:05', isWriting: false },
+        { period: 2, type: 'exam', subject: '國文', start: '09:15', end: '10:00', isWriting: false },
+        { period: 3, type: 'study', subject: '自習', start: '10:15', end: '11:00', isWriting: false },
+        { period: 4, type: 'exam', subject: '自然', start: '11:10', end: '11:55', isWriting: false },
+        { period: 5, type: 'class', subject: '正常上課', start: '13:15', end: '14:00', isWriting: false },
+        { period: 6, type: 'class', subject: '正常上課', start: '14:10', end: '14:55', isWriting: false },
+        { period: 7, type: 'class', subject: '正常上課', start: '15:15', end: '16:00', isWriting: false }
+      ]
+    }
+  ]
+};
+
+const normalizeExamSchedule = (raw) => {
+  const src = raw && typeof raw === 'object' ? raw : DEFAULT_EXAM_SCHEDULE;
+  const rawDays = Array.isArray(src.days) && src.days.length > 0 ? src.days : DEFAULT_EXAM_SCHEDULE.days;
+  const days = rawDays.map((d, dIdx) => {
+    const rawPeriods = Array.isArray(d?.periods) ? d.periods : [];
+    const periods = EXAM_PERIOD_DEFAULT_TIMES.map((def, idx) => {
+      const found = rawPeriods.find(p => Number(p?.period) === def.period) || rawPeriods[idx] || {};
+      const type = ['exam', 'study', 'class'].includes(found.type) ? found.type : 'exam';
+      const subject = sanitizeStr(found.subject) || (type === 'study' ? '自習' : type === 'class' ? '正常上課' : '');
+      const isWriting = Boolean(found.isWriting || /作文|寫作/.test(subject));
+      const start = parseTimeStrToMins(found.start) !== null ? String(found.start).trim() : def.start;
+      const defaultEnd = isWriting ? addMinutesToTimeStr(start, 50) : def.end;
+      const end = parseTimeStrToMins(found.end) !== null ? String(found.end).trim() : defaultEnd;
+      return { period: def.period, type, subject, start, end, isWriting };
+    });
+    return {
+      id: sanitizeStr(d?.id) || `day-${dIdx + 1}`,
+      date: sanitizeStr(d?.date) || getTodayStr(),
+      periods
+    };
+  });
+  return {
+    title: sanitizeStr(src.title) || DEFAULT_EXAM_SCHEDULE.title,
+    notes: typeof src.notes === 'string' ? src.notes : DEFAULT_EXAM_SCHEDULE.notes,
+    days
+  };
+};
+
+// ============================================================================
 // 共用列印卡片元件 (職位 45% / 學生 55%，緊湊不跨頁)
 // ============================================================================
 function PrintableRoleCard({ role, students }) {
@@ -1144,16 +1104,20 @@ function PrintableRoleCard({ role, students }) {
 }
 
 // ============================================================================
-// 模組 1：早自習點名與聯絡簿看板 (AttendanceBoard)
+// 模組 1：早自習點名／作業與收件看板 (AttendanceBoard)
+// 透過 boardScope 拆分：「attendance」純點名、「collection」純聯絡簿與作業收件
 // ============================================================================
 function AttendanceBoard({
   students, seats, blockedSeats, gridCols, attendanceData, onUpdateAttendance,
   classTitle, seatingSourceLabel, showToast, openConfirm, verifyPassword, isAdmin,
-  lineConfig, onUpdateLineConfig
+  lineConfig, onUpdateLineConfig, boardScope = 'attendance'
 }) {
+  const isCollectionScope = boardScope === 'collection';
+  const hasInitialCollections =
+    Array.isArray(attendanceData?.collections) && attendanceData.collections.some(c => !c.archived);
   const [now, setNow] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState(getTodayStr());
-  const [mode, setMode] = useState('late');
+  const [mode, setMode] = useState(isCollectionScope ? (hasInitialCollections ? 'collect' : 'contact') : 'late');
   const [isTeacherView, setIsTeacherView] = useState(true);
   const [editingStudent, setEditingStudent] = useState(null);
   const [popEffects, setPopEffects] = useState({});
@@ -1181,7 +1145,7 @@ function AttendanceBoard({
 
   // 各班獨立 LINE 官方帳號通知與設定狀態
   const [showLineModal, setShowLineModal] = useState(false);
-  const [lineModalTab, setLineModalTab] = useState('notify'); // 'notify' | 'missing' | 'settings'
+  const [lineModalTab, setLineModalTab] = useState(isCollectionScope ? 'missing' : 'notify'); // 'notify' | 'missing' | 'settings'
   const [lineSending, setLineSending] = useState(false);
   const [lineDraftUrl, setLineDraftUrl] = useState(lineConfig?.gasUrl || '');
   const [lineDraftAutoArrive, setLineDraftAutoArrive] = useState(lineConfig?.autoNotifyOnArrive !== false);
@@ -1205,14 +1169,15 @@ function AttendanceBoard({
     syncedAt: lineConfig?.boundSyncedAt || ''
   }));
 
-  // 簡潔整合版焦點頁籤
-  const [focusTab, setFocusTab] = useState('late'); // 'late' | 'contact' | 'collect' | 'shield'
+  // 簡潔整合版焦點頁籤（依分頁只顯示對應的 2 個頁籤，避免畫面雜亂）
+  const [focusTab, setFocusTab] = useState(isCollectionScope ? (hasInitialCollections ? 'collect' : 'contact') : 'late'); // 'late' | 'contact' | 'collect' | 'shield'
   const [isFocusPanelCollapsed, setIsFocusPanelCollapsed] = useState(false);
 
+  // 移除提前宣告的重複 useEffect，並補回切換班級／雲端載入時同步 LINE 設定與 GAS 綁定名單
   useEffect(() => {
     setLineDraftUrl(lineConfig?.gasUrl || '');
     setLineDraftAutoArrive(lineConfig?.autoNotifyOnArrive !== false);
-  }, [lineConfig?.gasUrl, lineConfig?.autoNotifyOnArrive]);
+  }, [lineConfig]);
 
   useEffect(() => {
     setGasBoundInfo({
@@ -1224,7 +1189,6 @@ function AttendanceBoard({
     });
   }, [lineConfig?.boundNumbers, lineConfig?.boundCounts, lineConfig?.boundSyncedAt]);
 
-  // 操作復原堆疊（支援聯絡簿、收件追蹤、歸檔與點名操作連續恢復上一動，最多保留 15 步）
   const [undoStack, setUndoStack] = useState([]);
 
   const pushUndo = (label) => {
@@ -1349,7 +1313,7 @@ function AttendanceBoard({
       setGasBoundError('');
     }
     showToast(nextUrl ? `✅ 已儲存【${classTitle}】專屬 LINE 官方帳號設定！` : '🗑️ 已清除本班 LINE 串接網址');
-    setLineModalTab('notify');
+    setLineModalTab(isCollectionScope ? 'missing' : 'notify');
   };
 
   const handleCopyLineSummaryText = async () => {
@@ -1520,6 +1484,7 @@ function AttendanceBoard({
   };
 
   useEffect(() => {
+    if (isCollectionScope) return;
     loadSchoolBroadcasts(false);
     const interval = setInterval(() => loadSchoolBroadcasts(false), 60000);
     const handleFocusSync = () => loadSchoolBroadcasts(false);
@@ -1533,7 +1498,7 @@ function AttendanceBoard({
       window.removeEventListener('focus', handleFocusSync);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [classTitle]);
+  }, [classTitle, isCollectionScope]);
 
   const records = attendanceData?.records || {};
   const stats = attendanceData?.stats || {};
@@ -1605,7 +1570,7 @@ function AttendanceBoard({
   const syncedDateQuickReportAt = syncedSheetDate ? (records[syncedSheetDate]?.quickReportSubmittedAt || '') : '';
   const syncedDateLunchAt = syncedSheetDate ? (records[syncedSheetDate]?.lunchFormDoneAt || '') : '';
   useEffect(() => {
-    if (!syncedSheetDate) return;
+    if (isCollectionScope || !syncedSheetDate) return;
     const sheetQuickVal = sheetTaskStatus.quickReportTime ? `表單 ${sheetTaskStatus.quickReportTime}` : '試算表已填';
     const sheetLunchVal = sheetTaskStatus.lunchTime ? `表單 ${sheetTaskStatus.lunchTime}` : '試算表已填';
     const canUpgradeQuick = Boolean(sheetTaskStatus.quickReportTime) && syncedDateQuickReportAt === '試算表已填';
@@ -1688,6 +1653,7 @@ function AttendanceBoard({
   };
 
   useEffect(() => {
+    if (isCollectionScope) return;
     const checkReminders = () => {
       if (activeReminder?.isPreview) return;
       const cur = new Date();
@@ -1848,6 +1814,7 @@ function AttendanceBoard({
     setActiveCollectionId(newItem.id);
     setNewCollectionTitle('');
     setMode('collect');
+    setFocusTab('collect');
     showToast(`📋 已新增收件項目「${title}」，點選座位即可登記已繳交`);
   };
 
@@ -2006,6 +1973,10 @@ function AttendanceBoard({
     const key = String(student.number);
 
     if (isScreenLocked) {
+      if (isCollectionScope) {
+        showToast('🔒 目前為檢視模式，如需登記繳交請點「老師解鎖」');
+        return;
+      }
       const prev = todayRecord.students?.[key] || { status: 'ontime' };
       if (prev.status === 'late') {
         if (!prev.time) {
@@ -2871,6 +2842,93 @@ function AttendanceBoard({
       pop?.tone === 'indigo' ? 'bg-[#5C7488] text-white' :
       'bg-[#738A75] text-white';
 
+    // 「作業與收件」分頁專用座位卡：只呈現繳交狀態與缺席標記，不混入遲到/星星/盾牌/廣播
+    if (isCollectionScope) {
+      const isAbsent = rec.status === 'leave' || rec.status === 'truant';
+      const isContactDone = !todayRecord.noContactBook && !isAbsent && !!rec.contactBookSubmitted;
+      const isContactMissing = !todayRecord.noContactBook && !isAbsent && !rec.contactBookSubmitted;
+
+      const collectCardBg =
+        mode === 'collect'
+          ? (!activeCollection
+              ? (isBoy ? 'bg-[#DCE5EC] border-[#6D8294]' : 'bg-[#F2E2E1] border-[#B88685]')
+              : isCollected
+              ? 'bg-[#DCE5EC] border-[#5C7488] shadow-sm'
+              : 'bg-[#FDF2F2] border-[#C09D9B] hover:border-[#976666]')
+          : (todayRecord.noContactBook
+              ? 'bg-[#F2F4F2] border-[#C6CFC7]'
+              : isAbsent
+              ? 'bg-[#E9E9EF] border-[#8E8E98]'
+              : isContactDone
+              ? 'bg-[#DCE7DC] border-[#738A75] shadow-sm'
+              : 'bg-[#FDF2F2] border-[#C09D9B] hover:border-[#976666]');
+
+      return (
+        <div
+          key={keyId}
+          onClick={() => handleSeatClick(student)}
+          className={`relative p-2.5 rounded-2xl border-2 transition-all duration-150 select-none flex flex-col justify-between min-h-[104px] cursor-pointer active:scale-95 ${collectCardBg}`}
+        >
+          {pop && (
+            <div className={`pointer-events-none absolute -top-3 left-1/2 -translate-x-1/2 z-20 px-2.5 py-0.5 rounded-full text-[11px] font-black shadow-lg whitespace-nowrap animate-bounce ${popColor}`}>
+              {pop.text}
+            </div>
+          )}
+
+          <div className="flex items-center gap-1.5">
+            <span className={`px-1.5 py-0.5 text-[11px] font-black rounded-md shrink-0 leading-none ${isBoy ? 'bg-[#5C7488] text-white' : 'bg-[#A87271] text-white'}`}>
+              {student.number}
+            </span>
+            <span className={`font-black text-xs sm:text-sm truncate ${isBoy ? 'text-[#2D3D4A]' : 'text-[#523434]'}`}>
+              {student.name}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1 mt-2">
+            {rec.status === 'leave' && (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#8A8A96] text-white">
+                🏥 {getLeaveLabel(rec)}
+              </span>
+            )}
+            {rec.status === 'truant' && (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#8C533E] text-white">
+                🚨 曠課
+              </span>
+            )}
+            {mode === 'contact' && (
+              todayRecord.noContactBook ? (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black leading-none bg-white/80 text-[#5B656E] border border-[#C6CFC7]">
+                  🌿 免收
+                </span>
+              ) : isContactDone ? (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black leading-none bg-[#738A75] text-white">
+                  📓 已交
+                </span>
+              ) : isContactMissing ? (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black leading-none bg-white text-[#8A5B5B] border border-[#C09D9B]">
+                  📓 未交
+                </span>
+              ) : null
+            )}
+            {mode === 'collect' && activeCollection && (
+              isCollected ? (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black leading-none bg-[#5C7488] text-white">
+                  ✅ 已收件
+                </span>
+              ) : (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black leading-none bg-white text-[#976666] border border-[#976666]/50">
+                  ⏳ 未交
+                </span>
+              )
+            )}
+            {mode === 'collect' && !activeCollection && (
+              <span className="text-[10px] font-bold text-slate-400">尚未選取收件項目</span>
+            )}
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div
         key={keyId}
@@ -2946,28 +3004,6 @@ function AttendanceBoard({
               <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#8C533E] text-white">
                 🚨 曠課
               </span>
-            )}
-            {!todayRecord.noContactBook && rec.status !== 'leave' && rec.status !== 'truant' && (
-              rec.contactBookSubmitted ? (
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#738A75] text-white">
-                  📓 已交
-                </span>
-              ) : mode === 'contact' ? (
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-white/85 text-[#8A5B5B] border border-[#C09D9B]">
-                  📓 未交
-                </span>
-              ) : null
-            )}
-            {mode === 'collect' && activeCollection && (
-              isCollected ? (
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#5C7488] text-white">
-                  ✅ 已收件
-                </span>
-              ) : (
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-white/90 text-[#976666] border border-[#976666]/50">
-                  ⏳ 未交
-                </span>
-              )
             )}
           </div>
         </div>
@@ -3078,96 +3114,146 @@ function AttendanceBoard({
 
   return (
     <div className="space-y-3">
-      {/* 1. 精簡整合頂部看板 */}
-      <div className="bg-gradient-to-r from-[#5F6F7D] via-[#757E88] to-[#87998A] rounded-3xl px-4 py-3.5 text-white shadow-md flex flex-col lg:flex-row items-center justify-between gap-3">
-        <div className="flex items-center gap-3.5">
-          <div className="bg-white/15 backdrop-blur-md p-2.5 rounded-2xl shrink-0">
-            <Clock className="w-7 h-7 text-white" />
+      {/* 1. 精簡整合頂部看板（依分頁顯示純點名或純作業收件看板） */}
+      {isCollectionScope ? (
+        <div className="bg-gradient-to-r from-[#5C7488] via-[#6E808E] to-[#7F9482] rounded-3xl px-4 py-3.5 text-white shadow-md flex flex-col lg:flex-row items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5">
+            <div className="bg-white/15 backdrop-blur-md p-2.5 rounded-2xl shrink-0">
+              <CheckSquare className="w-7 h-7 text-white" />
+            </div>
+            <div>
+              <div className="text-xs font-bold text-white/90 flex flex-wrap items-center gap-2">
+                <span>📋 {classTitle} 作業與收件・{dateLabel}</span>
+                <span className="px-2 py-0.5 rounded-full bg-white/15 text-[11px] font-bold">
+                  {seatingSourceLabel || '最新座位表'}
+                </span>
+                {isScreenLocked && (
+                  <span className="px-2 py-0.5 rounded-full bg-[#976666] text-white text-[11px] font-black">
+                    🔒 檢視鎖定中
+                  </span>
+                )}
+              </div>
+              <div className="text-xl sm:text-2xl font-black tracking-wide leading-tight mt-0.5">
+                {mode === 'collect'
+                  ? (activeCollection ? `目前點收：${activeCollection.title}` : '作業與回條點收')
+                  : (todayRecord.noContactBook ? '今日聯絡簿：免收' : '目前點收：今日聯絡簿')}
+              </div>
+            </div>
           </div>
-          <div>
-            <div className="text-xs font-bold text-white/90 flex flex-wrap items-center gap-2">
-              <span>☀️ {classTitle} 早自習・{dateLabel}</span>
-              <span className="px-2 py-0.5 rounded-full bg-white/15 text-[11px] font-bold">
-                {seatingSourceLabel || '最新座位表'}
+
+          <div className="flex flex-wrap items-center justify-center lg:justify-end gap-2">
+            <div className="flex items-center gap-1.5 bg-black/15 backdrop-blur-md px-3 py-1.5 rounded-2xl text-xs font-bold">
+              <span className="px-1.5">
+                聯絡簿未交 <strong className="text-base font-black ml-0.5">{todayRecord.noContactBook ? '免收' : todayContactUnsubmittedCount}</strong>
               </span>
-              {isScreenLocked && (
-                <span className="px-2 py-0.5 rounded-full bg-[#976666] text-white text-[11px] font-black">
-                  🔒 學生大屏鎖定中
-                </span>
-              )}
-            </div>
-            <div className="text-3xl sm:text-4xl font-black tracking-wider font-mono leading-tight mt-0.5">
-              {timeHMS}
+              <span className="text-white/30">|</span>
+              <span className="px-1.5">
+                進行中收件 <strong className="text-base font-black ml-0.5">{activeCollections.length}</strong> 項
+              </span>
+              {activeCollection && mode === 'collect' && (() => {
+                const subSet = new Set(ensureArray(activeCollection.submitted).map(String));
+                const curUnsub = students.filter(s => !subSet.has(String(s.number))).length;
+                return (
+                  <>
+                    <span className="text-white/30">|</span>
+                    <span className="px-1.5">
+                      本項尚缺 <strong className="text-base font-black ml-0.5">{curUnsub}</strong>
+                    </span>
+                  </>
+                );
+              })()}
             </div>
           </div>
         </div>
-
-        <div className="flex flex-wrap items-center justify-center lg:justify-end gap-2">
-          <div className="flex items-center gap-1.5 bg-black/15 backdrop-blur-md px-3 py-1.5 rounded-2xl text-xs font-bold">
-            <span className="px-1.5">遲到 <strong className="text-base font-black ml-0.5">{todayLateCount}</strong></span>
-            <span className="text-white/30">|</span>
-            <span className="px-1.5">請假/曠課 <strong className="text-base font-black ml-0.5">{todayLeaveCount}/{todayTruantCount}</strong></span>
-            <span className="text-white/30">|</span>
-            <span className="px-1.5">聯絡簿未交 <strong className="text-base font-black ml-0.5">{todayRecord.noContactBook ? '免收' : todayContactUnsubmittedCount}</strong></span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-black">
-            <button
-              type="button"
-              onClick={() => setActiveReminder({ type: 'quickReport', isPreview: true })}
-              title="點擊預覽提醒並查看速報表填寫時間或立即同步"
-              className={`px-2.5 py-1 rounded-xl border transition flex items-center gap-1 whitespace-nowrap ${
-                isSelectedQuickReportDone
-                  ? 'bg-[#DCE7DC] border-[#A9B7AA] text-[#2F4631] hover:bg-white'
-                  : 'bg-black/15 border-white/25 text-white/95 hover:bg-black/25'
-              }`}
-            >
-              <span>{isSelectedQuickReportDone ? `✅ 速報表 ${selectedQuickReportTimeLabel}` : '⏳ 速報表未填'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveReminder({ type: 'lunch', isPreview: true })}
-              title="點擊預覽提醒並查看小當家填寫時間或立即同步"
-              className={`px-2.5 py-1 rounded-xl border transition flex items-center gap-1 whitespace-nowrap ${
-                isSelectedLunchDone
-                  ? 'bg-[#DCE7DC] border-[#A9B7AA] text-[#2F4631] hover:bg-white'
-                  : 'bg-black/15 border-white/25 text-white/95 hover:bg-black/25'
-              }`}
-            >
-              <span>{isSelectedLunchDone ? `✅ 小當家 ${selectedLunchTimeLabel}` : '⏳ 小當家未填'}</span>
-            </button>
-          </div>
-
-          <div className="inline-flex bg-black/20 p-1 rounded-2xl">
-            <button
-              type="button"
-              onClick={() => setBoardView('compact')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-black transition ${
-                boardView === 'compact' ? 'bg-white text-[#4A5560] shadow-sm' : 'text-white/90 hover:bg-white/10'
-              }`}
-            >
-              🪑 早自習點名
-            </button>
-            <button
-              type="button"
-              onClick={() => setBoardView('broadcast')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-black transition flex items-center gap-1 ${
-                boardView === 'broadcast' ? 'bg-[#F5C55B] text-[#5C3D00] shadow-sm' : 'text-white/90 hover:bg-white/10'
-              }`}
-            >
-              💡 廣播 & 調課
-              {(todayScheduleChanges.length > 0 || litBroadcastStudentList.length > 0) && (
-                <span className="px-1.5 py-0.5 rounded-full bg-[#976666] text-white text-[10px] leading-none">
-                  {todayScheduleChanges.length + litBroadcastStudentList.length}
+      ) : (
+        <div className="bg-gradient-to-r from-[#5F6F7D] via-[#757E88] to-[#87998A] rounded-3xl px-4 py-3.5 text-white shadow-md flex flex-col lg:flex-row items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5">
+            <div className="bg-white/15 backdrop-blur-md p-2.5 rounded-2xl shrink-0">
+              <Clock className="w-7 h-7 text-white" />
+            </div>
+            <div>
+              <div className="text-xs font-bold text-white/90 flex flex-wrap items-center gap-2">
+                <span>☀️ {classTitle} 早自習・{dateLabel}</span>
+                <span className="px-2 py-0.5 rounded-full bg-white/15 text-[11px] font-bold">
+                  {seatingSourceLabel || '最新座位表'}
                 </span>
-              )}
-            </button>
+                {isScreenLocked && (
+                  <span className="px-2 py-0.5 rounded-full bg-[#976666] text-white text-[11px] font-black">
+                    🔒 學生大屏鎖定中
+                  </span>
+                )}
+              </div>
+              <div className="text-3xl sm:text-4xl font-black tracking-wider font-mono leading-tight mt-0.5">
+                {timeHMS}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center lg:justify-end gap-2">
+            <div className="flex items-center gap-1.5 bg-black/15 backdrop-blur-md px-3 py-1.5 rounded-2xl text-xs font-bold">
+              <span className="px-1.5">遲到 <strong className="text-base font-black ml-0.5">{todayLateCount}</strong></span>
+              <span className="text-white/30">|</span>
+              <span className="px-1.5">請假/曠課 <strong className="text-base font-black ml-0.5">{todayLeaveCount}/{todayTruantCount}</strong></span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-black">
+              <button
+                type="button"
+                onClick={() => setActiveReminder({ type: 'quickReport', isPreview: true })}
+                title="點擊預覽提醒並查看速報表填寫時間或立即同步"
+                className={`px-2.5 py-1 rounded-xl border transition flex items-center gap-1 whitespace-nowrap ${
+                  isSelectedQuickReportDone
+                    ? 'bg-[#DCE7DC] border-[#A9B7AA] text-[#2F4631] hover:bg-white'
+                    : 'bg-black/15 border-white/25 text-white/95 hover:bg-black/25'
+                }`}
+              >
+                <span>{isSelectedQuickReportDone ? `✅ 速報表 ${selectedQuickReportTimeLabel}` : '⏳ 速報表未填'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveReminder({ type: 'lunch', isPreview: true })}
+                title="點擊預覽提醒並查看小當家填寫時間或立即同步"
+                className={`px-2.5 py-1 rounded-xl border transition flex items-center gap-1 whitespace-nowrap ${
+                  isSelectedLunchDone
+                    ? 'bg-[#DCE7DC] border-[#A9B7AA] text-[#2F4631] hover:bg-white'
+                    : 'bg-black/15 border-white/25 text-white/95 hover:bg-black/25'
+                }`}
+              >
+                <span>{isSelectedLunchDone ? `✅ 小當家 ${selectedLunchTimeLabel}` : '⏳ 小當家未填'}</span>
+              </button>
+            </div>
+
+            <div className="inline-flex bg-black/20 p-1 rounded-2xl">
+              <button
+                type="button"
+                onClick={() => setBoardView('compact')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-black transition ${
+                  boardView === 'compact' ? 'bg-white text-[#4A5560] shadow-sm' : 'text-white/90 hover:bg-white/10'
+                }`}
+              >
+                🪑 早自習點名
+              </button>
+              <button
+                type="button"
+                onClick={() => setBoardView('broadcast')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-black transition flex items-center gap-1 ${
+                  boardView === 'broadcast' ? 'bg-[#F5C55B] text-[#5C3D00] shadow-sm' : 'text-white/90 hover:bg-white/10'
+                }`}
+              >
+                💡 廣播 & 調課
+                {(todayScheduleChanges.length > 0 || litBroadcastStudentList.length > 0) && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-[#976666] text-white text-[10px] leading-none">
+                    {todayScheduleChanges.length + litBroadcastStudentList.length}
+                  </span>
+                )}
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
-      {/* 2. 合併提醒列 */}
-      {boardView === 'compact' && (currentMemoObj.text || todayScheduleChanges.length > 0 || litBroadcastStudentList.length > 0 || !isScreenLocked) && (
+      {/* 2. 合併提醒列（僅早自習點名顯示） */}
+      {!isCollectionScope && boardView === 'compact' && (currentMemoObj.text || todayScheduleChanges.length > 0 || litBroadcastStudentList.length > 0 || !isScreenLocked) && (
         <div className="bg-white border border-[#DBD2C9] rounded-2xl px-4 py-2.5 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs sm:text-sm min-w-0 flex-1">
             {currentMemoObj.text ? (
@@ -3213,8 +3299,8 @@ function AttendanceBoard({
         </div>
       )}
 
-      {/* 完整「💡 校園無聲廣播 ＆ 代調課」大屏 */}
-      {boardView === 'broadcast' && (
+      {/* 完整「💡 校園無聲廣播 ＆ 代調課」大屏（僅早自習點名顯示） */}
+      {!isCollectionScope && boardView === 'broadcast' && (
         <div className="bg-[#FFFBEB] border-2 border-[#E0A83B] rounded-2xl p-3.5 shadow-sm space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -3314,6 +3400,7 @@ function AttendanceBoard({
             </div>
           )}
 
+          {/* 置頂代調課通知與第 1~8 節燈號條 */}
           <div className="bg-white rounded-2xl p-3 border-2 border-[#C09D9B] space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs sm:text-sm font-black text-[#835555]">
@@ -3364,6 +3451,7 @@ function AttendanceBoard({
             )}
           </div>
 
+          {/* 四大處室無聲廣播內容（A 四宮格並排 / B 分頁標籤切換） */}
           {broadcastLayoutMode === 'grid' ? (
             <div className="space-y-2.5">
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2.5">
@@ -3465,10 +3553,166 @@ function AttendanceBoard({
         </div>
       )}
 
-      {/* 點名控制列、整合焦點名單與座位表 */}
-      {boardView !== 'broadcast' && (
+      {/* 點名控制列／作業收件控制列、整合焦點名單與座位表 */}
+      {(isCollectionScope || boardView !== 'broadcast') && (
         <>
-          {isScreenLocked ? (
+          {isCollectionScope ? (
+            isScreenLocked ? (
+              <div className="bg-white rounded-2xl px-3.5 py-2.5 border border-[#DBD2C9] shadow-sm flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2 text-xs font-bold text-[#4A5056]">
+                  <Lock className="w-4 h-4 text-[#976666] shrink-0" />
+                  <span>目前為檢視模式：可查看尚未繳交名單（如需點收或發送催交請老師解鎖）</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button onClick={() => setIsTeacherView(v => !v)} className="px-2.5 py-1.5 rounded-xl bg-slate-100 text-[#5B656E] font-bold text-xs flex items-center gap-1">
+                    <ArrowUpDown className="w-3.5 h-3.5" /> {isTeacherView ? '講台視角' : '學生視角'}
+                  </button>
+                  <button
+                    onClick={() => { setUnlockPwd(''); setUnlockErr(''); setShowUnlockModal(true); }}
+                    className="px-3.5 py-1.5 rounded-xl bg-[#976666] hover:bg-[#7F5252] text-white font-black text-xs flex items-center gap-1 shadow-sm"
+                  >
+                    <Unlock className="w-3.5 h-3.5" /> 老師解鎖
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="bg-white rounded-2xl p-3 shadow-sm border border-[#DBD2C9] space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex flex-wrap items-center gap-1 bg-[#F2EFEA] p-1 rounded-xl">
+                    <button
+                      onClick={() => { setMode('contact'); setFocusTab('contact'); }}
+                      className={`px-3.5 py-1.5 rounded-lg font-black text-xs transition ${mode === 'contact' ? 'bg-[#738A75] text-white shadow-sm' : 'text-[#4F6151] hover:bg-white/70'}`}
+                    >
+                      📓 聯絡簿
+                    </button>
+                    <button
+                      onClick={() => { setMode('collect'); setFocusTab('collect'); }}
+                      className={`px-3.5 py-1.5 rounded-lg font-black text-xs transition ${mode === 'collect' ? 'bg-[#5C7488] text-white shadow-sm' : 'text-[#4A6072] hover:bg-white/70'}`}
+                    >
+                      📋 作業／收件 ({activeCollections.length})
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {undoStack.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleUndoLastAction}
+                        title={`恢復上一動：${undoStack[0].label}（快捷鍵 Ctrl+Z）`}
+                        className="px-2.5 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-black text-xs flex items-center gap-1"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" /> 恢復 ({undoStack.length})
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openLineMissingModal('ALL')}
+                      className="px-3 py-1.5 rounded-xl bg-[#06C755] hover:bg-[#05B34C] text-white font-black text-xs flex items-center gap-1 shadow-sm transition"
+                    >
+                      <Send className="w-3.5 h-3.5" /> LINE 催交
+                      {incompleteMissingItemCount > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-white text-[#058F3D] text-[10px] leading-none font-black">
+                          {incompleteMissingItemCount}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      onClick={() => { setIsScreenLocked(true); showToast('🔒 已鎖定畫面，避免學生誤觸修改'); }}
+                      className="px-3 py-1.5 rounded-xl bg-[#976666] hover:bg-[#7F5252] text-white font-black text-xs flex items-center gap-1 shadow-sm transition"
+                    >
+                      <Lock className="w-3.5 h-3.5" /> 鎖定
+                    </button>
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-[#EFECE6] flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1">
+                      <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                      <input type="date" value={selectedDate} onChange={(e) => setSelectedDate(e.target.value)} className="bg-transparent text-xs font-bold text-slate-700 outline-none" />
+                    </div>
+                    <button onClick={() => setIsTeacherView(v => !v)} className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold flex items-center gap-1">
+                      <ArrowUpDown className="w-3.5 h-3.5" /> {isTeacherView ? '講台視角' : '學生視角'}
+                    </button>
+                  </div>
+                  <div className="text-[11px] font-bold text-slate-400">
+                    點選下方座位或名單即可登記「已繳交」
+                  </div>
+                </div>
+
+                {mode === 'contact' && (
+                  <div className="pt-2 border-t border-[#E6DFD6] flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-[#555F67]">
+                      {todayRecord.noContactBook
+                        ? '🌿 今日已設為「不用繳聯絡簿」，系統不會列入未交提醒。'
+                        : `📓 點選下方座位代表「已繳交聯絡簿」，目前尚有 ${todayContactUnsubmittedCount} 位未交（請假/曠課自動略過）。`}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {!todayRecord.noContactBook && (
+                        <>
+                          <button onClick={() => handleMarkAllContactSubmitted(true)} className="px-3 py-1 rounded-xl bg-[#EEF2EE] hover:bg-[#DFE7DF] text-[#4F6151] font-black text-xs">
+                            全部標記已交
+                          </button>
+                          <button onClick={() => handleMarkAllContactSubmitted(false)} className="px-3 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs">
+                            重設未交
+                          </button>
+                        </>
+                      )}
+                      <button
+                        onClick={handleToggleNoContactBook}
+                        className={`px-3 py-1 rounded-xl font-black text-xs transition ${
+                          todayRecord.noContactBook
+                            ? 'bg-[#738A75] text-white'
+                            : 'bg-[#EFEAE3] hover:bg-[#E4DDD4] text-[#6B5C4D] border border-[#C7B9A9]'
+                        }`}
+                      >
+                        {todayRecord.noContactBook ? '✓ 今日不用繳聯絡簿（點此恢復）' : '🚫 今天不用繳聯絡簿'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {mode === 'collect' && (
+                  <div className="pt-2 border-t border-[#E6DFD6] flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {activeCollections.length === 0 ? (
+                        <span className="text-xs font-bold text-slate-400">尚未建立收件項目，請在右側新增（例如：同意書、回條、學習單）</span>
+                      ) : (
+                        activeCollections.map(col => {
+                          const subSet = new Set(ensureArray(col.submitted).map(String));
+                          const unsubCnt = students.filter(s => !subSet.has(String(s.number))).length;
+                          const isActive = activeCollection?.id === col.id;
+                          return (
+                            <button
+                              key={col.id}
+                              onClick={() => setActiveCollectionId(col.id)}
+                              className={`px-3 py-1 rounded-xl text-xs font-black border transition ${
+                                isActive ? 'bg-[#5C7488] text-white border-[#5C7488] shadow-sm' : 'bg-white text-[#4A5056] border-[#DBD2C9] hover:border-[#7A848D]'
+                              }`}
+                            >
+                              📋 {col.title}（未交 {unsubCnt}）
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                    <form onSubmit={handleAddCollection} className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={newCollectionTitle}
+                        onChange={e => setNewCollectionTitle(e.target.value)}
+                        placeholder="輸入要收的項目（如：同意書）"
+                        className="bg-white border border-[#DBD2C9] rounded-xl px-3 py-1 text-xs font-bold outline-none focus:border-[#5C7488] w-44"
+                      />
+                      <button type="submit" className="px-3 py-1 rounded-xl bg-[#5C7488] hover:bg-[#4A6072] text-white font-black text-xs flex items-center gap-1">
+                        <Plus className="w-3.5 h-3.5" /> 新增收件
+                      </button>
+                    </form>
+                  </div>
+                )}
+              </div>
+            )
+          ) : isScreenLocked ? (
             <div className="bg-white rounded-2xl px-3.5 py-2.5 border border-[#DBD2C9] shadow-sm flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex items-center gap-2 text-xs font-bold text-[#6D4D4D]">
                 <Lock className="w-4 h-4 text-[#976666] shrink-0" />
@@ -3542,12 +3786,6 @@ function AttendanceBoard({
                   </button>
                   <button onClick={() => setMode('truant')} className={`px-3 py-1.5 rounded-lg font-black text-xs transition ${mode === 'truant' ? 'bg-[#8C533E] text-white shadow-sm' : 'text-[#7A4633] hover:bg-white/70'}`}>
                     🚨 曠課
-                  </button>
-                  <button onClick={() => setMode('contact')} className={`px-3 py-1.5 rounded-lg font-black text-xs transition ${mode === 'contact' ? 'bg-[#738A75] text-white shadow-sm' : 'text-[#4F6151] hover:bg-white/70'}`}>
-                    📓 聯絡簿
-                  </button>
-                  <button onClick={() => setMode('collect')} className={`px-3 py-1.5 rounded-lg font-black text-xs transition ${mode === 'collect' ? 'bg-[#5C7488] text-white shadow-sm' : 'text-[#4A6072] hover:bg-white/70'}`}>
-                    📋 收件 ({activeCollections.length})
                   </button>
                 </div>
 
@@ -3654,94 +3892,31 @@ function AttendanceBoard({
                   </button>
                 </div>
               </div>
-
-              {mode === 'contact' && (
-                <div className="pt-2 border-t border-[#E6DFD6] flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs font-bold text-[#555F67]">
-                    {todayRecord.noContactBook
-                      ? '🌿 今日已設為「不用繳聯絡簿」，系統不會列入未交提醒。'
-                      : `📓 點選下方座位代表「已繳交聯絡簿」，目前尚有 ${todayContactUnsubmittedCount} 位未交（請假/曠課自動略過）。`}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {!todayRecord.noContactBook && (
-                      <>
-                        <button onClick={() => handleMarkAllContactSubmitted(true)} className="px-3 py-1 rounded-xl bg-[#EEF2EE] hover:bg-[#DFE7DF] text-[#4F6151] font-black text-xs">
-                          全部標記已交
-                        </button>
-                        <button onClick={() => handleMarkAllContactSubmitted(false)} className="px-3 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs">
-                          重設未交
-                        </button>
-                      </>
-                    )}
-                    <button
-                      onClick={handleToggleNoContactBook}
-                      className={`px-3 py-1 rounded-xl font-black text-xs transition ${
-                        todayRecord.noContactBook
-                          ? 'bg-[#738A75] text-white'
-                          : 'bg-[#EFEAE3] hover:bg-[#E4DDD4] text-[#6B5C4D] border border-[#C7B9A9]'
-                      }`}
-                    >
-                      {todayRecord.noContactBook ? '✓ 今日不用繳聯絡簿（點此恢復）' : '🚫 今天不用繳聯絡簿'}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {mode === 'collect' && (
-                <div className="pt-2 border-t border-[#E6DFD6] flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {activeCollections.length === 0 ? (
-                      <span className="text-xs font-bold text-slate-400">尚未建立今日收件項目，請在右側新增（例如：同意書、回條）</span>
-                    ) : (
-                      activeCollections.map(col => {
-                        const subSet = new Set(ensureArray(col.submitted).map(String));
-                        const unsubCnt = students.filter(s => !subSet.has(String(s.number))).length;
-                        const isActive = activeCollection?.id === col.id;
-                        return (
-                          <button
-                            key={col.id}
-                            onClick={() => setActiveCollectionId(col.id)}
-                            className={`px-3 py-1 rounded-xl text-xs font-black border transition ${
-                              isActive ? 'bg-[#5C7488] text-white border-[#5C7488] shadow-sm' : 'bg-white text-[#4A5056] border-[#DBD2C9] hover:border-[#7A848D]'
-                            }`}
-                          >
-                            📋 {col.title}（未交 {unsubCnt}）
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                  <form onSubmit={handleAddCollection} className="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      value={newCollectionTitle}
-                      onChange={e => setNewCollectionTitle(e.target.value)}
-                      placeholder="輸入要收的項目（如：同意書）"
-                      className="bg-white border border-[#DBD2C9] rounded-xl px-3 py-1 text-xs font-bold outline-none focus:border-[#5C7488] w-44"
-                    />
-                    <button type="submit" className="px-3 py-1 rounded-xl bg-[#5C7488] hover:bg-[#4A6072] text-white font-black text-xs flex items-center gap-1">
-                      <Plus className="w-3.5 h-3.5" /> 新增收件
-                    </button>
-                  </form>
-                </div>
-              )}
             </div>
           )}
 
-          {/* 3. 整合焦點追蹤卡 */}
+          {/* 3. 整合焦點追蹤卡（各分頁僅保留對應的 2 個頁籤） */}
           <div className="bg-white border border-[#DBD2C9] rounded-2xl shadow-sm overflow-hidden">
             <div className="px-3 py-2 bg-[#F7F5F0] border-b border-[#EAE4DC] flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1">
-                {[
-                  { id: 'late', label: '⏰ 遲到／缺席', count: todayLateList.length + todayAbsentList.length, activeCls: 'bg-[#976666] text-white' },
-                  { id: 'contact', label: '📓 聯絡簿未交', count: todayRecord.noContactBook ? '免收' : todayUnsubmittedContactList.length, activeCls: 'bg-[#738A75] text-white' },
-                  { id: 'collect', label: '📋 待繳收件', count: activeCollections.length, activeCls: 'bg-[#5C7488] text-white' },
-                  { id: 'shield', label: '🛡️ 榮譽盾牌', count: shieldHoldersList.length, activeCls: 'bg-[#6D7B87] text-white' }
-                ].map(tab => (
+                {(isCollectionScope
+                  ? [
+                      { id: 'contact', label: '📓 聯絡簿未交', count: todayRecord.noContactBook ? '免收' : todayUnsubmittedContactList.length, activeCls: 'bg-[#738A75] text-white' },
+                      { id: 'collect', label: '📋 待繳收件', count: activeCollections.length, activeCls: 'bg-[#5C7488] text-white' }
+                    ]
+                  : [
+                      { id: 'late', label: '⏰ 遲到／缺席', count: todayLateList.length + todayAbsentList.length, activeCls: 'bg-[#976666] text-white' },
+                      { id: 'shield', label: '🛡️ 榮譽盾牌', count: shieldHoldersList.length, activeCls: 'bg-[#6D7B87] text-white' }
+                    ]
+                ).map(tab => (
                   <button
                     key={tab.id}
                     type="button"
-                    onClick={() => { setFocusTab(tab.id); setIsFocusPanelCollapsed(false); }}
+                    onClick={() => {
+                      setFocusTab(tab.id);
+                      if (isCollectionScope) setMode(tab.id);
+                      setIsFocusPanelCollapsed(false);
+                    }}
                     className={`px-3 py-1 rounded-xl text-xs font-black transition flex items-center gap-1.5 ${
                       !isFocusPanelCollapsed && focusTab === tab.id
                         ? `${tab.activeCls} shadow-sm`
@@ -3780,8 +3955,8 @@ function AttendanceBoard({
 
             {!isFocusPanelCollapsed && (
               <div className="p-3">
-                {/* 頁籤 1：今日遲到與缺席 */}
-                {focusTab === 'late' && (
+                {/* 頁籤 1：今日遲到與缺席（僅早自習點名顯示） */}
+                {!isCollectionScope && focusTab === 'late' && (
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       {todayLateList.length === 0 ? (
@@ -3846,8 +4021,8 @@ function AttendanceBoard({
                   </div>
                 )}
 
-                {/* 頁籤 2：聯絡簿尚未繳交 */}
-                {focusTab === 'contact' && (
+                {/* 頁籤 2：聯絡簿尚未繳交（僅作業與收件顯示） */}
+                {isCollectionScope && focusTab === 'contact' && (
                   <div className="space-y-2">
                     {todayRecord.noContactBook ? (
                       <div className="text-xs font-black text-[#4F6151]">🌿 今日已設定不用繳交聯絡簿</div>
@@ -3889,10 +4064,10 @@ function AttendanceBoard({
                   </div>
                 )}
 
-                {/* 頁籤 3：班級各項待繳交追蹤 */}
-                {focusTab === 'collect' && (
+                {/* 頁籤 3：班級各項待繳交追蹤（僅作業與收件顯示） */}
+                {isCollectionScope && focusTab === 'collect' && (
                   activeCollections.length === 0 ? (
-                    <div className="text-xs font-bold text-slate-400">目前沒有進行中的收件項目（老師解鎖後可切到「📋 收件」新增）</div>
+                    <div className="text-xs font-bold text-slate-400">目前沒有進行中的收件項目（老師解鎖後可切到「📋 作業／收件」新增）</div>
                   ) : (
                     <div className="space-y-2">
                       {!isScreenLocked && (
@@ -3971,8 +4146,8 @@ function AttendanceBoard({
                   )
                 )}
 
-                {/* 頁籤 4：榮譽盾牌榜 */}
-                {focusTab === 'shield' && (
+                {/* 頁籤 4：榮譽盾牌榜（僅早自習點名顯示） */}
+                {!isCollectionScope && focusTab === 'shield' && (
                   shieldHoldersList.length === 0 ? (
                     <div className="text-xs font-bold text-[#5B656E]">⭐ 集滿連續 3 天準時即可獲得 🛡️ 盾牌！</div>
                   ) : (
@@ -4026,14 +4201,14 @@ function AttendanceBoard({
                 {displaySeats.map(slot => {
                   if (slot.isBlocked) {
                     return (
-                      <div key={`b-${slot.idx}`} className="rounded-2xl border-2 border-dashed border-slate-200 bg-slate-100/60 flex items-center justify-center text-xs text-slate-400 font-bold min-h-[112px]">
+                      <div key={`b-${slot.idx}`} className={`rounded-2xl border-2 border-dashed border-slate-200 bg-slate-100/60 flex items-center justify-center text-xs text-slate-400 font-bold ${isCollectionScope ? 'min-h-[104px]' : 'min-h-[112px]'}`}>
                         走道
                       </div>
                     );
                   }
                   if (!slot.student) {
                     return (
-                      <div key={`e-${slot.idx}`} className="rounded-2xl border-2 border-dashed border-slate-200 bg-white/60 flex items-center justify-center text-xs text-slate-300 font-bold min-h-[112px]">
+                      <div key={`e-${slot.idx}`} className={`rounded-2xl border-2 border-dashed border-slate-200 bg-white/60 flex items-center justify-center text-xs text-slate-300 font-bold ${isCollectionScope ? 'min-h-[104px]' : 'min-h-[112px]'}`}>
                         空位
                       </div>
                     );
@@ -4190,39 +4365,42 @@ function AttendanceBoard({
         );
       })()}
 
-      {/* 💬 各班獨立 LINE 官方帳號通知（未到校 / 缺交合併催交 / 設定） */}
+      {/* 💬 各班獨立 LINE 官方帳號通知（早自習點名顯示未到校；作業與收件顯示缺交催交） */}
       {showLineModal && !isScreenLocked && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl p-6 w-full max-w-xl max-h-[90vh] overflow-y-auto shadow-2xl space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-black text-slate-800 flex items-center gap-2">
                 <span className="w-8 h-8 rounded-xl bg-[#06C755] text-white flex items-center justify-center"><Send className="w-4 h-4" /></span>
-                【{classTitle}】LINE 官方帳號家長通知
+                【{classTitle}】{isCollectionScope ? 'LINE 缺交合併催交' : 'LINE 未到校通知'}
               </h3>
               <button type="button" onClick={() => setShowLineModal(false)} className="p-1 text-slate-400 hover:text-slate-600"><X className="w-5 h-5" /></button>
             </div>
 
-            <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-2xl">
-              <button
-                type="button"
-                onClick={() => setLineModalTab('notify')}
-                className={`py-2 rounded-xl text-xs font-black transition ${lineModalTab === 'notify' ? 'bg-white text-[#058F3D] shadow-sm' : 'text-slate-500'}`}
-              >
-                📤 未到校 ({lateNotArrivedList.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (selectedMissingColIds.length === 0 && !includeMissingContactInLine) {
-                    openLineMissingModal('ALL');
-                  } else {
-                    setLineModalTab('missing');
-                  }
-                }}
-                className={`py-2 rounded-xl text-xs font-black transition ${lineModalTab === 'missing' ? 'bg-white text-[#058F3D] shadow-sm' : 'text-slate-500'}`}
-              >
-                📋 缺交催交 ({incompleteMissingItemCount})
-              </button>
+            <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-2xl">
+              {!isCollectionScope ? (
+                <button
+                  type="button"
+                  onClick={() => setLineModalTab('notify')}
+                  className={`py-2 rounded-xl text-xs font-black transition ${lineModalTab === 'notify' ? 'bg-white text-[#058F3D] shadow-sm' : 'text-slate-500'}`}
+                >
+                  📤 未到校 ({lateNotArrivedList.length})
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedMissingColIds.length === 0 && !includeMissingContactInLine) {
+                      openLineMissingModal('ALL');
+                    } else {
+                      setLineModalTab('missing');
+                    }
+                  }}
+                  className={`py-2 rounded-xl text-xs font-black transition ${lineModalTab === 'missing' ? 'bg-white text-[#058F3D] shadow-sm' : 'text-slate-500'}`}
+                >
+                  📋 缺交催交 ({incompleteMissingItemCount})
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setLineModalTab('settings')}
@@ -5207,8 +5385,8 @@ function AttendanceBoard({
         </div>
       )}
 
-      {/* 🔔 平日 08:15 速報表 ＆ 12:20 小當家 定時提醒彈窗 */}
-      {activeReminder && (() => {
+      {/* 🔔 平日 08:15 速報表 ＆ 12:20 小當家 定時提醒彈窗（僅早自習點名顯示） */}
+      {!isCollectionScope && activeReminder && (() => {
         const isQuick = activeReminder.type === 'quickReport';
         const isPreview = Boolean(activeReminder.isPreview);
         const canUnmarkQuick = !isScreenLocked && Boolean(realTodayRecord.quickReportSubmittedAt) && !realTodayRecord.quickReportSubmittedAt.startsWith('試算表') && !realTodayRecord.quickReportSubmittedAt.startsWith('表單');
@@ -7671,7 +7849,7 @@ export default function App() {
     setIsAdmin(false);
     setIsSuperAdmin(false);
     setIsCounselingUnlocked(false);
-    if (activeTab !== 'exam') setActiveTab('attendance');
+    if (activeTab !== 'exam' && activeTab !== 'collection') setActiveTab('attendance');
     showToast('🔒 已鎖定回公開檢視模式');
   };
 
@@ -7681,7 +7859,7 @@ export default function App() {
     if (isAdmin && !isSuperAdmin) {
       setIsAdmin(false);
       setIsCounselingUnlocked(false);
-      if (activeTab !== 'exam') setActiveTab('attendance');
+      if (activeTab !== 'exam' && activeTab !== 'collection') setActiveTab('attendance');
       showToast(`🔒 已切換至【${nextClass}】，請重新登入該班導師後台`);
     }
   };
@@ -8781,8 +8959,8 @@ export default function App() {
 
       {/* 頂部導覽列 */}
       <header className="bg-[#FAF8F5]/95 backdrop-blur border-b border-[#DBD2C9] sticky top-0 z-40 no-print shadow-sm w-full">
-        <div className="w-full px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 shrink-0">
+        <div className="w-full px-3 sm:px-6 min-h-[4rem] py-2 flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2.5 shrink-0 order-1">
             <div className="w-9 h-9 bg-gradient-to-br from-[#7A848D] to-[#93939B] rounded-xl flex items-center justify-center shadow-sm">
               <Briefcase className="w-5 h-5 text-white" />
             </div>
@@ -8807,9 +8985,10 @@ export default function App() {
             </div>
           </div>
 
-          <nav className="flex items-center gap-1 overflow-x-auto py-1">
+          <nav className="order-3 lg:order-2 w-full lg:w-auto flex flex-wrap items-center justify-center lg:justify-start gap-1 pt-1 lg:pt-0 border-t lg:border-t-0 border-[#EAE4DC]">
             {[
               { id: 'attendance', icon: Clock, label: '早自習點名', public: true },
+              { id: 'collection', icon: CheckSquare, label: '作業與收件', public: true },
               { id: 'exam', icon: FileText, label: '段考大屏', public: true },
               { id: 'attendanceReport', icon: BarChart3, label: '出缺勤統計', public: false },
               { id: 'seating', icon: Grid, label: '座位安排', public: false },
@@ -8826,17 +9005,17 @@ export default function App() {
                     if (tab.id !== 'counseling') setIsCounselingUnlocked(false);
                     setActiveTab(tab.id);
                   }}
-                  className={`px-3 py-2 rounded-xl font-bold text-sm flex items-center gap-1.5 whitespace-nowrap transition ${
+                  className={`px-2.5 py-1.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-1 whitespace-nowrap shrink-0 transition ${
                     activeTab === tab.id ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-600 hover:bg-slate-100 hover:text-indigo-600'
                   }`}
                 >
-                  <TabIcon className="w-4 h-4" /> {tab.label}
+                  <TabIcon className="w-4 h-4 shrink-0" /> {tab.label}
                 </button>
               );
             })}
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 order-2 lg:order-3">
             <button
               onClick={() => setShowDbModal(true)}
               title="查看與切換雲端舊資料路徑"
@@ -8884,9 +9063,33 @@ export default function App() {
       </header>
 
       <main className="w-full px-4 sm:px-6 py-5">
-        {/* ================= 1. 早自習點名 ================= */}
+        {/* ================= 1. 早自習點名（純點名） ================= */}
         {activeTab === 'attendance' && (
           <AttendanceBoard
+            key="attendance"
+            boardScope="attendance"
+            students={sortedStudents}
+            seats={activeAttendanceSeating.seats}
+            blockedSeats={activeAttendanceSeating.blockedSeats}
+            gridCols={activeAttendanceSeating.gridCols}
+            seatingSourceLabel={activeAttendanceSeating.label}
+            attendanceData={attendanceData}
+            onUpdateAttendance={setAttendanceData}
+            classTitle={currentClass}
+            showToast={showToast}
+            openConfirm={openConfirm}
+            verifyPassword={verifyCurrentPassword}
+            isAdmin={isAdmin}
+            lineConfig={lineConfig}
+            onUpdateLineConfig={setLineConfig}
+          />
+        )}
+
+        {/* ================= 1A. 作業與收件（免登入檢視、解鎖後點收與 LINE 催交） ================= */}
+        {activeTab === 'collection' && (
+          <AttendanceBoard
+            key="collection"
+            boardScope="collection"
             students={sortedStudents}
             seats={activeAttendanceSeating.seats}
             blockedSeats={activeAttendanceSeating.blockedSeats}
