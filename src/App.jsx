@@ -2812,19 +2812,19 @@ function AttendanceBoard({
     const isLeave = rec.status === 'leave';
     const isTruant = rec.status === 'truant';
 
-    // 統一配色（徹底移除男女分色與本週遲到 ≥3 次橘框警示，並用明確 hex 避免被 .morandi-theme 覆蓋）
+    // 統一配色（保留男女同色與無 3 天橘框警示；改用柔和莫蘭迪實色底＋陰影，避免純白底在米色背景上顯得單薄透空）
     const cardBg =
       isDrawnWinner
         ? 'bg-[#ECEFF1] border-[#5C7488] ring-4 ring-[#5C7488]/45 shadow-md scale-[1.02]'
         : hasBroadcast
         ? 'bg-[#FFF8E1] border-[#E0A83B] ring-4 ring-[#F5C55B]/60 shadow-md'
         : isTruant
-        ? 'bg-[#5C3A21] border-[#3B2314] shadow-sm'
+        ? 'bg-[#5C3A21] border-[#3B2314] shadow-sm hover:shadow-md'
         : isLeave
-        ? 'bg-[#E5E7EB] border-[#6B7280]'
+        ? 'bg-[#E5E7EB] border-[#6B7280] shadow-sm hover:shadow-md'
         : isLate
-        ? 'bg-[#FFFFFF] border-[#A8585E] ring-2 ring-[#A8585E]/25 shadow-sm'
-        : 'bg-[#FFFFFF] border-[#99A8B5] hover:border-[#5C7488] hover:shadow-md';
+        ? 'bg-[#F4E3E4] border-[#A8585E] ring-2 ring-[#A8585E]/25 shadow-sm hover:border-[#8F474D] hover:shadow-md'
+        : 'bg-[#D2DFEA] border-[#6D8294] shadow-sm hover:border-[#4F6578] hover:shadow-md';
 
     const numBadgeStyle =
       isTruant
@@ -2842,7 +2842,7 @@ function AttendanceBoard({
         ? 'text-[#374151]'
         : isLate
         ? 'text-[#5E2F33]'
-        : 'text-[#2D3D4A]';
+        : 'text-[#243442]';
 
     const popColor =
       pop?.tone === 'rose' ? 'bg-[#A8585E] text-[#FFFFFF]' :
