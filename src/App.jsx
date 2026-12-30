@@ -2803,65 +2803,101 @@ function AttendanceBoard({
     const rec = todayRecord.students?.[key] || { status: 'ontime', time: '', contactBookSubmitted: false };
     const st = getStat(key);
     const weekLate = weeklyLateMap[key] || 0;
-    const isBoy = student.gender === '男';
     const pop = popEffects[key];
     const isCollected = activeCollection ? ensureArray(activeCollection.submitted).map(String).includes(key) : false;
     const isDrawnWinner = drawWinners.some(w => String(w.number) === key);
-    const isWeeklyLateAlert = weekLate >= 3;
     const matchedBroadcasts = studentBroadcastMap[key] || [];
     const hasBroadcast = matchedBroadcasts.length > 0;
+    const isLate = rec.status === 'late';
+    const isLeave = rec.status === 'leave';
+    const isTruant = rec.status === 'truant';
 
+    // 統一配色（徹底移除男女分色與本週遲到 ≥3 次橘框警示，並用明確 hex 避免被 .morandi-theme 覆蓋）
     const cardBg =
       isDrawnWinner
         ? 'bg-[#ECEFF1] border-[#5C7488] ring-4 ring-[#5C7488]/45 shadow-md scale-[1.02]'
         : hasBroadcast
         ? 'bg-[#FFF8E1] border-[#E0A83B] ring-4 ring-[#F5C55B]/60 shadow-md'
-        : isWeeklyLateAlert
-        ? 'bg-[#FFEFE2] border-[#D9534F] ring-2 ring-[#E67E22]/75 shadow-md'
-        : rec.status === 'late'
-        ? 'bg-[#F5E4E4] border-[#976666] ring-2 ring-[#976666]/40 shadow-sm'
-        : rec.status === 'truant'
-        ? 'bg-[#F3EAE4] border-[#8C533E] ring-1 ring-[#8C533E]/40'
-        : rec.status === 'leave'
-        ? 'bg-[#E9E9EF] border-[#8E8E98]'
-        : isBoy
-        ? 'bg-[#DCE5EC] border-[#6D8294] hover:border-[#4F6578] hover:shadow-md'
-        : 'bg-[#F2E2E1] border-[#B88685] hover:border-[#976666] hover:shadow-md';
+        : isTruant
+        ? 'bg-[#5C3A21] border-[#3B2314] shadow-sm'
+        : isLeave
+        ? 'bg-[#E5E7EB] border-[#6B7280]'
+        : isLate
+        ? 'bg-[#FFFFFF] border-[#A8585E] ring-2 ring-[#A8585E]/25 shadow-sm'
+        : 'bg-[#FFFFFF] border-[#99A8B5] hover:border-[#5C7488] hover:shadow-md';
 
-    const numBadgeStyle = isWeeklyLateAlert
-      ? 'bg-[#D9534F] text-white'
-      : isBoy
-      ? 'bg-[#5C7488] text-white'
-      : 'bg-[#A87271] text-white';
+    const numBadgeStyle =
+      isTruant
+        ? 'bg-[#3B2314] text-[#FFFFFF]'
+        : isLeave
+        ? 'bg-[#6B7280] text-[#FFFFFF]'
+        : isLate
+        ? 'bg-[#A8585E] text-[#FFFFFF]'
+        : 'bg-[#5C7488] text-[#FFFFFF]';
+
+    const nameTextStyle =
+      isTruant
+        ? 'text-[#FFFFFF]'
+        : isLeave
+        ? 'text-[#374151]'
+        : isLate
+        ? 'text-[#5E2F33]'
+        : 'text-[#2D3D4A]';
 
     const popColor =
-      pop?.tone === 'rose' ? 'bg-[#976666] text-white' :
-      pop?.tone === 'truant' ? 'bg-[#8C533E] text-white' :
+      pop?.tone === 'rose' ? 'bg-[#A8585E] text-[#FFFFFF]' :
+      pop?.tone === 'truant' ? 'bg-[#5C3A21] text-[#FFFFFF]' :
       pop?.tone === 'amber' ? 'bg-[#DBD2C9] text-[#5C4E42] border border-[#BEBEBE]' :
-      pop?.tone === 'violet' ? 'bg-[#93939B] text-white' :
-      pop?.tone === 'indigo' ? 'bg-[#5C7488] text-white' :
-      'bg-[#738A75] text-white';
+      pop?.tone === 'violet' ? 'bg-[#6B7280] text-[#FFFFFF]' :
+      pop?.tone === 'indigo' ? 'bg-[#5C7488] text-[#FFFFFF]' :
+      'bg-[#738A75] text-[#FFFFFF]';
 
-    // 「作業與收件」分頁專用座位卡：只呈現繳交狀態與缺席標記，不混入遲到/星星/盾牌/廣播
+    // 「作業與收件」分頁專用座位卡：移除男女分色，未交統一使用溫和莫蘭迪紅 #A8585E
     if (isCollectionScope) {
-      const isAbsent = rec.status === 'leave' || rec.status === 'truant';
+      const isAbsent = isLeave || isTruant;
       const isContactDone = !todayRecord.noContactBook && !isAbsent && !!rec.contactBookSubmitted;
       const isContactMissing = !todayRecord.noContactBook && !isAbsent && !rec.contactBookSubmitted;
 
       const collectCardBg =
         mode === 'collect'
           ? (!activeCollection
-              ? (isBoy ? 'bg-[#DCE5EC] border-[#6D8294]' : 'bg-[#F2E2E1] border-[#B88685]')
+              ? 'bg-[#FFFFFF] border-[#99A8B5]'
               : isCollected
               ? 'bg-[#DCE5EC] border-[#5C7488] shadow-sm'
-              : 'bg-[#FDF2F2] border-[#C09D9B] hover:border-[#976666]')
+              : 'bg-[#F7EDED] border-[#A8585E] hover:border-[#8F474D]')
           : (todayRecord.noContactBook
-              ? 'bg-[#F2F4F2] border-[#C6CFC7]'
-              : isAbsent
-              ? 'bg-[#E9E9EF] border-[#8E8E98]'
+              ? 'bg-[#FFFFFF] border-[#C6CFC7]'
+              : isTruant
+              ? 'bg-[#5C3A21] border-[#3B2314]'
+              : isLeave
+              ? 'bg-[#E5E7EB] border-[#6B7280]'
               : isContactDone
               ? 'bg-[#DCE7DC] border-[#738A75] shadow-sm'
-              : 'bg-[#FDF2F2] border-[#C09D9B] hover:border-[#976666]');
+              : 'bg-[#F7EDED] border-[#A8585E] hover:border-[#8F474D]');
+
+      const collectNumBadgeStyle =
+        mode === 'collect'
+          ? (!activeCollection || isCollected
+              ? 'bg-[#5C7488] text-[#FFFFFF]'
+              : 'bg-[#A8585E] text-[#FFFFFF]')
+          : (todayRecord.noContactBook
+              ? 'bg-[#738A75] text-[#FFFFFF]'
+              : isTruant
+              ? 'bg-[#3B2314] text-[#FFFFFF]'
+              : isLeave
+              ? 'bg-[#6B7280] text-[#FFFFFF]'
+              : isContactDone
+              ? 'bg-[#738A75] text-[#FFFFFF]'
+              : 'bg-[#A8585E] text-[#FFFFFF]');
+
+      const collectNameStyle =
+        mode === 'contact' && isTruant
+          ? 'text-[#FFFFFF]'
+          : mode === 'contact' && isLeave
+          ? 'text-[#374151]'
+          : (mode === 'collect' && activeCollection && !isCollected) || (mode === 'contact' && isContactMissing)
+          ? 'text-[#5E2F33]'
+          : 'text-[#2D3D4A]';
 
       return (
         <div
@@ -2876,47 +2912,47 @@ function AttendanceBoard({
           )}
 
           <div className="flex items-center gap-1.5">
-            <span className={`px-1.5 py-0.5 text-[11px] font-black rounded-md shrink-0 leading-none ${isBoy ? 'bg-[#5C7488] text-white' : 'bg-[#A87271] text-white'}`}>
+            <span className={`px-1.5 py-0.5 text-[11px] font-black rounded-md shrink-0 leading-none ${collectNumBadgeStyle}`}>
               {student.number}
             </span>
-            <span className={`font-black text-xs sm:text-sm truncate ${isBoy ? 'text-[#2D3D4A]' : 'text-[#523434]'}`}>
+            <span className={`font-black text-xs sm:text-sm truncate ${collectNameStyle}`}>
               {student.name}
             </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-1 mt-2">
-            {rec.status === 'leave' && (
-              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#8A8A96] text-white">
+            {isLeave && (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#6B7280] text-[#FFFFFF]">
                 🏥 {getLeaveLabel(rec)}
               </span>
             )}
-            {rec.status === 'truant' && (
-              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#8C533E] text-white">
+            {isTruant && (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#3B2314] text-[#FFFFFF]">
                 🚨 曠課
               </span>
             )}
             {mode === 'contact' && (
               todayRecord.noContactBook ? (
-                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black leading-none bg-white/80 text-[#5B656E] border border-[#C6CFC7]">
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black leading-none bg-[#FFFFFF] text-[#5B656E] border border-[#C6CFC7]">
                   🌿 免收
                 </span>
               ) : isContactDone ? (
-                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black leading-none bg-[#738A75] text-white">
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black leading-none bg-[#738A75] text-[#FFFFFF]">
                   📓 已交
                 </span>
               ) : isContactMissing ? (
-                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black leading-none bg-white text-[#8A5B5B] border border-[#C09D9B]">
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black leading-none bg-[#A8585E] text-[#FFFFFF]">
                   📓 未交
                 </span>
               ) : null
             )}
             {mode === 'collect' && activeCollection && (
               isCollected ? (
-                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black leading-none bg-[#5C7488] text-white">
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black leading-none bg-[#5C7488] text-[#FFFFFF]">
                   ✅ 已收件
                 </span>
               ) : (
-                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black leading-none bg-white text-[#976666] border border-[#976666]/50">
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black leading-none bg-[#A8585E] text-[#FFFFFF]">
                   ⏳ 未交
                 </span>
               )
@@ -2955,7 +2991,11 @@ function AttendanceBoard({
               });
             }}
             title="手動微調"
-            className="absolute top-1 right-1 p-0.5 rounded-md text-[#7A848D]/70 hover:text-[#3F454A] hover:bg-white/70 transition"
+            className={`absolute top-1 right-1 p-0.5 rounded-md transition ${
+              isTruant
+                ? 'text-white/75 hover:text-[#FFFFFF] hover:bg-white/15'
+                : 'text-[#7A848D]/70 hover:text-[#3F454A] hover:bg-[#FFFFFF]/80'
+            }`}
           >
             <Edit3 className="w-3 h-3" />
           </button>
@@ -2966,7 +3006,7 @@ function AttendanceBoard({
             <span className={`px-1.5 py-0.5 text-[11px] font-black rounded-md shrink-0 leading-none ${numBadgeStyle}`}>
               {student.number}
             </span>
-            <span className={`font-black text-xs sm:text-sm truncate ${isBoy ? 'text-[#2D3D4A]' : 'text-[#523434]'}`}>
+            <span className={`font-black text-xs sm:text-sm truncate ${nameTextStyle}`}>
               {student.name}
             </span>
           </div>
@@ -2980,35 +3020,35 @@ function AttendanceBoard({
                   setBroadcastDetailModal({ student, items: matchedBroadcasts });
                 }}
                 title="點擊查看無聲廣播內容"
-                className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#D99B26] hover:bg-[#B8801A] text-white shadow-sm animate-pulse"
+                className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#D99B26] hover:bg-[#B8801A] text-[#FFFFFF] shadow-sm animate-pulse"
               >
                 💡 廣播點名
               </button>
             )}
             {isDrawnWinner && (
-              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#5C7488] text-white animate-pulse">
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#5C7488] text-[#FFFFFF] animate-pulse">
                 🎯 中籤
               </span>
             )}
-            {rec.status === 'late' && (
-              <span className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none text-white ${rec.time ? 'bg-[#7A848D]' : 'bg-[#976666]'}`}>
+            {isLate && (
+              <span className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none text-[#FFFFFF] ${rec.time ? 'bg-[#5C7488]' : 'bg-[#A8585E]'}`}>
                 {rec.time ? `⏰ ${rec.time}到` : '⏳ 遲到(未到)'}
               </span>
             )}
-            {rec.status === 'leave' && (
-              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#8A8A96] text-white">
+            {isLeave && (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#6B7280] text-[#FFFFFF]">
                 🏥 {getLeaveLabel(rec)}
               </span>
             )}
-            {rec.status === 'truant' && (
-              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#8C533E] text-white">
+            {isTruant && (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none bg-[#3B2314] text-[#FFFFFF]">
                 🚨 曠課
               </span>
             )}
           </div>
         </div>
 
-        <div className="mt-1.5 pt-1 border-t border-black/10 space-y-1">
+        <div className={`mt-1.5 pt-1 border-t space-y-1 ${isTruant ? 'border-white/25' : 'border-black/10'}`}>
           <div className="grid grid-cols-5 gap-0.5">
             {weekdaysMonToFri.map((d, idx) => {
               const dayObj = records[d];
@@ -3024,14 +3064,16 @@ function AttendanceBoard({
 
               const pillStyle =
                 dayStatus === 'late'
-                  ? 'bg-[#976666] text-white'
+                  ? 'bg-[#A8585E] text-[#FFFFFF]'
                   : dayStatus === 'truant'
-                  ? 'bg-[#8C533E] text-white'
+                  ? 'bg-[#3B2314] text-[#FFFFFF]'
                   : dayStatus === 'leave'
-                  ? 'bg-[#8A8A96] text-white'
+                  ? 'bg-[#6B7280] text-[#FFFFFF]'
                   : dayStatus === 'ontime'
-                  ? 'bg-[#738A75] text-white'
-                  : 'bg-white/65 text-[#8D969E] border border-black/10';
+                  ? 'bg-[#738A75] text-[#FFFFFF]'
+                  : isTruant
+                  ? 'bg-white/15 text-white/75 border border-white/20'
+                  : 'bg-[#FFFFFF] text-[#8D969E] border border-black/10';
 
               const isCurrentSelected = d === selectedDate;
               const shortDate = d.slice(5).replace('-', '/');
@@ -3051,7 +3093,9 @@ function AttendanceBoard({
                   key={d}
                   title={`週${WEEKDAY_LABELS[idx]} (${shortDate})：${statusDesc}`}
                   className={`text-center py-0.5 rounded text-[9px] font-black leading-none ${pillStyle} ${
-                    isCurrentSelected ? 'ring-1 ring-offset-1 ring-[#3F454A]/50' : ''
+                    isCurrentSelected
+                      ? (isTruant ? 'ring-1 ring-offset-1 ring-white/70 ring-offset-[#5C3A21]' : 'ring-1 ring-offset-1 ring-[#3F454A]/50')
+                      : ''
                   }`}
                 >
                   {WEEKDAY_LABELS[idx]}
@@ -3060,32 +3104,30 @@ function AttendanceBoard({
             })}
           </div>
 
-          <div className="flex items-center justify-between text-[10px] font-bold text-[#555F67]">
+          <div className={`flex items-center justify-between text-[10px] font-bold ${isTruant ? 'text-white/90' : 'text-[#555F67]'}`}>
             <span className={
-              isWeeklyLateAlert
-                ? 'px-1.5 py-0.5 rounded bg-[#D9534F] text-white font-black animate-pulse leading-none'
-                : weekLate > 0
-                ? 'px-1.5 rounded bg-[#976666] text-white font-black'
+              weekLate > 0
+                ? 'px-1.5 py-0.5 rounded bg-[#A8585E] text-[#FFFFFF] font-black leading-none'
                 : ''
             }>
-              {isWeeklyLateAlert ? `⚠️ 本週遲到 ${weekLate} 次` : `本週遲到 ${weekLate} 次`}
+              {`本週遲到 ${weekLate} 次`}
             </span>
           </div>
 
           <div className="flex items-center justify-between gap-1 flex-wrap">
-            <span title={`連續準時 ${st.streak}/3 天`} className="text-[10px] font-black text-[#4F6151] bg-white/75 px-1 py-0.5 rounded tracking-tighter leading-none">
+            <span title={`連續準時 ${st.streak}/3 天`} className="text-[10px] font-black text-[#4F6151] bg-[#FFFFFF]/90 px-1 py-0.5 rounded tracking-tighter leading-none">
               {'⭐'.repeat(Math.min(3, st.streak))}{'☆'.repeat(Math.max(0, 3 - st.streak))}
             </span>
             {st.shields > 0 && (
               isScreenLocked ? (
-                <span title="榮譽盾牌" className="inline-flex items-center gap-0.5 text-[10px] font-black text-[#4E5A64] bg-white/80 px-1 py-0.5 rounded leading-none">
+                <span title="榮譽盾牌" className="inline-flex items-center gap-0.5 text-[10px] font-black text-[#4E5A64] bg-[#FFFFFF]/90 px-1 py-0.5 rounded leading-none">
                   <Shield className="w-2.5 h-2.5" />×{st.shields}
                 </span>
               ) : (
                 <button
                   onClick={(e) => { e.stopPropagation(); setShieldTargetStudent(student); }}
                   title="點擊登記上課使用盾牌（折抵任務）"
-                  className="inline-flex items-center gap-0.5 text-[10px] font-black text-[#2D3D4A] bg-white hover:bg-[#5C7488] hover:text-white border border-[#99A8B5] px-1.5 py-0.5 rounded shadow-sm transition leading-none"
+                  className="inline-flex items-center gap-0.5 text-[10px] font-black text-[#2D3D4A] bg-[#FFFFFF] hover:bg-[#5C7488] hover:text-[#FFFFFF] border border-[#99A8B5] px-1.5 py-0.5 rounded shadow-sm transition leading-none"
                 >
                   <Shield className="w-2.5 h-2.5" />×{st.shields}
                 </button>
@@ -3778,13 +3820,13 @@ function AttendanceBoard({
             <div className="bg-white rounded-2xl p-3 shadow-sm border border-[#DBD2C9] space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="inline-flex flex-wrap items-center gap-1 bg-[#F2EFEA] p-1 rounded-xl">
-                  <button onClick={() => setMode('late')} className={`px-3 py-1.5 rounded-lg font-black text-xs transition ${mode === 'late' ? 'bg-[#976666] text-white shadow-sm' : 'text-[#6D4D4D] hover:bg-white/70'}`}>
+                  <button onClick={() => setMode('late')} className={`px-3 py-1.5 rounded-lg font-black text-xs transition ${mode === 'late' ? 'bg-[#A8585E] text-[#FFFFFF] shadow-sm' : 'text-[#7A4449] hover:bg-[#FFFFFF]/80'}`}>
                     ⏰ 遲到
                   </button>
-                  <button onClick={() => setMode('leave')} className={`px-3 py-1.5 rounded-lg font-black text-xs transition ${mode === 'leave' ? 'bg-[#8A8A96] text-white shadow-sm' : 'text-[#5E5E68] hover:bg-white/70'}`}>
+                  <button onClick={() => setMode('leave')} className={`px-3 py-1.5 rounded-lg font-black text-xs transition ${mode === 'leave' ? 'bg-[#6B7280] text-[#FFFFFF] shadow-sm' : 'text-[#4B5563] hover:bg-[#FFFFFF]/80'}`}>
                     🏥 請假
                   </button>
-                  <button onClick={() => setMode('truant')} className={`px-3 py-1.5 rounded-lg font-black text-xs transition ${mode === 'truant' ? 'bg-[#8C533E] text-white shadow-sm' : 'text-[#7A4633] hover:bg-white/70'}`}>
+                  <button onClick={() => setMode('truant')} className={`px-3 py-1.5 rounded-lg font-black text-xs transition ${mode === 'truant' ? 'bg-[#5C3A21] text-[#FFFFFF] shadow-sm' : 'text-[#5C3A21] hover:bg-[#FFFFFF]/80'}`}>
                     🚨 曠課
                   </button>
                 </div>
@@ -3905,8 +3947,8 @@ function AttendanceBoard({
                       { id: 'collect', label: '📋 待繳收件', count: activeCollections.length, activeCls: 'bg-[#5C7488] text-white' }
                     ]
                   : [
-                      { id: 'late', label: '⏰ 遲到／缺席', count: todayLateList.length + todayAbsentList.length, activeCls: 'bg-[#976666] text-white' },
-                      { id: 'shield', label: '🛡️ 榮譽盾牌', count: shieldHoldersList.length, activeCls: 'bg-[#6D7B87] text-white' }
+                      { id: 'late', label: '⏰ 遲到／缺席', count: todayLateList.length + todayAbsentList.length, activeCls: 'bg-[#A8585E] text-[#FFFFFF]' },
+                      { id: 'shield', label: '🛡️ 榮譽盾牌', count: shieldHoldersList.length, activeCls: 'bg-[#5C7488] text-[#FFFFFF]' }
                     ]
                 ).map(tab => (
                   <button
@@ -3966,18 +4008,28 @@ function AttendanceBoard({
                           <span className="text-xs font-black text-[#835555]">遲到：</span>
                           {todayLateList.map(({ student, rec }) => {
                             const arrivedTime = rec?.time;
+                            // 尚未到校改用醒目的暖琥珀黃提醒樣式（淺底深字＋橘黃邊框），與已到校的深灰藍標籤明顯拉開
+                            const pillStyle = arrivedTime
+                              ? 'bg-[#7A848D] text-white border border-transparent'
+                              : 'bg-[#FFF3C4] text-[#6B3F00] border-2 border-[#D98A2B] ring-2 ring-[#F5C55B]/70 shadow-sm';
                             const badgeContent = (
                               <>
+                                {!arrivedTime && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="w-2 h-2 rounded-full bg-[#D97706] animate-pulse shrink-0"
+                                  />
+                                )}
                                 <span>{student.number}號 {student.name}</span>
                                 <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-black leading-none ${
-                                  arrivedTime ? 'bg-white text-[#4F6151]' : 'bg-amber-200 text-[#6B4226]'
+                                  arrivedTime ? 'bg-white text-[#4F6151]' : 'bg-[#C97614] text-white'
                                 }`}>
                                   {arrivedTime ? `${arrivedTime}到校` : '尚未到校'}
                                 </span>
                               </>
                             );
                             return isScreenLocked ? (
-                              <span key={student.id} className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-xl text-white text-xs font-black ${arrivedTime ? 'bg-[#7A848D]' : 'bg-[#976666]'}`}>
+                              <span key={student.id} className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-xl text-xs font-black ${pillStyle}`}>
                                 {badgeContent}
                               </span>
                             ) : (
@@ -3985,7 +4037,9 @@ function AttendanceBoard({
                                 key={student.id}
                                 onClick={() => setLateFollowUpTarget({ student, customTime: arrivedTime || timeHM, leaveAllDay: true, leaveStartPeriod: 1, leaveEndPeriod: 8 })}
                                 title="點擊登記到校時間或改為請假"
-                                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-xl text-white text-xs font-black shadow-sm transition hover:opacity-90 ${arrivedTime ? 'bg-[#7A848D]' : 'bg-[#976666]'}`}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-xl text-xs font-black shadow-sm transition cursor-pointer ${pillStyle} ${
+                                  arrivedTime ? 'hover:opacity-90' : 'hover:bg-[#FFE699]'
+                                }`}
                               >
                                 {badgeContent}
                               </button>
@@ -4009,8 +4063,8 @@ function AttendanceBoard({
                         {todayAbsentList.map(({ student, status, rec }) => (
                           <span
                             key={student.id}
-                            className={`inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-black text-white ${
-                              status === 'truant' ? 'bg-[#8C533E]' : 'bg-[#8A8A96]'
+                            className={`inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-black text-[#FFFFFF] ${
+                              status === 'truant' ? 'bg-[#5C3A21]' : 'bg-[#6B7280]'
                             }`}
                           >
                             {status === 'truant' ? '🚨 曠課' : `🏥 ${getLeaveLabel(rec)}`}・{student.number}號 {student.name}
@@ -4044,7 +4098,7 @@ function AttendanceBoard({
                         <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
                           {todayUnsubmittedContactList.map(student => (
                             isScreenLocked ? (
-                              <span key={student.id} className="inline-flex items-center px-2.5 py-0.5 rounded-xl bg-[#F4EFE8] border border-[#C7B9A9] text-[#5C4E42] text-xs font-black">
+                              <span key={student.id} className="inline-flex items-center px-2.5 py-0.5 rounded-xl bg-[#F7EDED] border border-[#A8585E]/70 text-[#7A4449] text-xs font-black">
                                 {student.number}號 {student.name}
                               </span>
                             ) : (
@@ -4052,7 +4106,7 @@ function AttendanceBoard({
                                 key={student.id}
                                 onClick={() => handleQuickSubmitContact(student)}
                                 title="點擊直接標記聯絡簿已繳交"
-                                className="inline-flex items-center px-2.5 py-0.5 rounded-xl bg-[#F4EFE8] hover:bg-[#738A75] hover:text-white hover:border-[#738A75] border border-[#C7B9A9] text-[#5C4E42] text-xs font-black transition shadow-sm"
+                                className="inline-flex items-center px-2.5 py-0.5 rounded-xl bg-[#F7EDED] hover:bg-[#738A75] hover:text-[#FFFFFF] hover:border-[#738A75] border border-[#A8585E]/70 text-[#7A4449] text-xs font-black transition shadow-sm"
                               >
                                 {student.number}號 {student.name}
                               </button>
@@ -4093,7 +4147,7 @@ function AttendanceBoard({
                               <div className="flex items-center justify-between gap-2 mb-1">
                                 <span className="text-xs font-black text-[#2D3D4A]">📌 {col.title}</span>
                                 <div className="flex items-center gap-1.5 shrink-0">
-                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-black leading-none ${unsubList.length === 0 ? 'bg-[#DCE3DC] text-[#4F6151]' : 'bg-[#EAD8D8] text-[#8A5B5B]'}`}>
+                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-black leading-none ${unsubList.length === 0 ? 'bg-[#DCE3DC] text-[#4F6151]' : 'bg-[#F7EDED] text-[#A8585E]'}`}>
                                     {unsubList.length === 0 ? '已全數收齊 🎉' : `尚缺 ${unsubList.length} 人`}
                                   </span>
                                   {!isScreenLocked && unsubList.length > 0 && (
@@ -4121,7 +4175,7 @@ function AttendanceBoard({
                                 <div className="flex flex-wrap gap-1">
                                   {unsubList.map(stu => (
                                     isScreenLocked ? (
-                                      <span key={stu.id} className="px-2 py-0.5 rounded-lg bg-[#F5ECEC] border border-[#C09D9B] text-[#6D4444] text-xs font-black leading-none">
+                                      <span key={stu.id} className="px-2 py-0.5 rounded-lg bg-[#F7EDED] border border-[#A8585E]/70 text-[#7A4449] text-xs font-black leading-none">
                                         {stu.number}號 {stu.name}
                                       </span>
                                     ) : (
@@ -4130,7 +4184,7 @@ function AttendanceBoard({
                                         type="button"
                                         onClick={() => handleQuickSubmitCollection(col.id, stu)}
                                         title="點擊直接標記已繳交並消掉"
-                                        className="px-2 py-0.5 rounded-lg bg-[#F5ECEC] hover:bg-[#5C7488] hover:text-white hover:border-[#5C7488] border border-[#C09D9B] text-[#6D4444] text-xs font-black leading-none transition shadow-sm cursor-pointer active:scale-95"
+                                        className="px-2 py-0.5 rounded-lg bg-[#F7EDED] hover:bg-[#5C7488] hover:text-[#FFFFFF] hover:border-[#5C7488] border border-[#A8585E]/70 text-[#7A4449] text-xs font-black leading-none transition shadow-sm cursor-pointer active:scale-95"
                                       >
                                         {stu.number}號 {stu.name}
                                       </button>
